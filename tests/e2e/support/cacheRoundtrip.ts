@@ -208,7 +208,7 @@ export interface RoundtripMode {
   loadSource(actor: Actor): Promise<void>;
 }
 
-const navButton = (page: Page, name: string) =>
+export const navButton = (page: Page, name: string) =>
   page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
 
 // A distinctive Hebrew sentence for paste mode — vocalised so the define key is
@@ -252,33 +252,37 @@ export const FIXTURE_TARGET_WORD = 'פְּרָחִים'.normalize('NFC');
  *  fixture's own JSON-LD AND the distinctive word, exactly like the url spec. */
 export async function probeFixture(
   fixtureUrl = FIXTURE_URL,
-): Promise<{ reachable: boolean; skipReason: string }> {
+): Promise<{ reachable: boolean; skipReason: string; paragraphs: string[] }> {
   let html = '';
   try {
     const res = await fetch(fixtureUrl);
     if (!res.ok) {
-      return { reachable: false, skipReason: `fixture URL not reachable (HTTP ${res.status}): ${fixtureUrl}` };
+      return { reachable: false, skipReason: `fixture URL not reachable (HTTP ${res.status}): ${fixtureUrl}`, paragraphs: [] };
     }
     html = await res.text();
   } catch (err) {
-    return { reachable: false, skipReason: `fixture URL fetch failed: ${fixtureUrl} — ${(err as Error).message}` };
+    return { reachable: false, skipReason: `fixture URL fetch failed: ${fixtureUrl} — ${(err as Error).message}`, paragraphs: [] };
   }
+  // Derive the expected source paragraphs from the fixture's own JSON-LD, so a
+  // consumer's cache keys can never drift from the fixture file.
   const m = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
-  let hasBody = false;
+  let paragraphs: string[] = [];
   if (m) {
     try {
-      hasBody = !!(JSON.parse(m[1]) as { articleBody?: string }).articleBody;
+      const body = (JSON.parse(m[1]) as { articleBody?: string }).articleBody || '';
+      paragraphs = body.trim().split(/\n\n+/).filter(Boolean);
     } catch {
-      /* not JSON — treated as not-the-fixture below */
+      /* not JSON — paragraphs stay empty, handled by the content guard below */
     }
   }
-  if (!hasBody || !html.normalize('NFC').includes(FIXTURE_TARGET_WORD)) {
+  if (paragraphs.length === 0 || !html.normalize('NFC').includes(FIXTURE_TARGET_WORD)) {
     return {
       reachable: false,
       skipReason: `fixture URL returned HTTP 200 but not the fixture content (SPA shell?) — deploy public/test-fixtures/ first: ${fixtureUrl}`,
+      paragraphs: [],
     };
   }
-  return { reachable: true, skipReason: '' };
+  return { reachable: true, skipReason: '', paragraphs };
 }
 
 /** url mode — sefaria_cache stores the extracted CONTENT, translation still via
@@ -319,7 +323,7 @@ function translationKeys(mode: RoundtripMode, actors: Actor[]): string[] {
   );
 }
 
-async function translationRowsPresent(admin: SupabaseClient, texts: string[]): Promise<number> {
+export async function translationRowsPresent(admin: SupabaseClient, texts: string[]): Promise<number> {
   if (!texts.length) return 0;
   const { data } = await admin.from('translation_cache').select('id, translation').in('hebrew_text', texts);
   return (data ?? []).filter((r) => !!(r as { translation?: string }).translation).length;
@@ -332,7 +336,7 @@ async function translationAccessSum(admin: SupabaseClient, texts: string[]): Pro
   return (data ?? []).reduce((n, r) => n + (((r as { access_count?: number }).access_count) ?? 0), 0);
 }
 
-async function sefariaRowPresent(admin: SupabaseClient, reference: string | null): Promise<boolean> {
+export async function sefariaRowPresent(admin: SupabaseClient, reference: string | null): Promise<boolean> {
   if (!reference) return false;
   const { data } = await admin.from('sefaria_cache').select('reference').eq('reference', reference).maybeSingle();
   return !!data;
@@ -344,6 +348,26 @@ async function definitionAccess(admin: SupabaseClient, word: string): Promise<nu
   return data ? (((data as { access_count?: number }).access_count) ?? 0) : null;
 }
 
+/** Whether a word_definitions row exists for `word`. */
+export async function definitionRowPresent(admin: SupabaseClient, word: string): Promise<boolean> {
+  return (await definitionAccess(admin, word)) !== null;
+}
+
+/** Delete cache rows by their keys — the single delete primitive shared by the
+ *  harness cleanup and any consumer spec, so the delete logic lives in one place. */
+export async function deleteCacheRows(
+  admin: SupabaseClient,
+  opts: { texts?: string[]; words?: string[]; reference?: string | null },
+): Promise<void> {
+  const texts = (opts.texts ?? []).map((t) => t.normalize('NFC')).filter(Boolean);
+  if (texts.length) await admin.from('translation_cache').delete().in('hebrew_text', texts);
+
+  const words = Array.from(new Set((opts.words ?? []).map((w) => w.normalize('NFC')).filter(Boolean)));
+  if (words.length) await admin.from('word_definitions').delete().in('word', words);
+
+  if (opts.reference) await admin.from('sefaria_cache').delete().eq('reference', opts.reference);
+}
+
 /** Delete exactly the rows this run is responsible for; assert-after in teardown. */
 export async function cleanup(
   admin: SupabaseClient,
@@ -351,15 +375,11 @@ export async function cleanup(
   actors: Actor[],
   extraWords: string[] = [],
 ): Promise<void> {
-  const texts = translationKeys(mode, actors);
-  if (texts.length) await admin.from('translation_cache').delete().in('hebrew_text', texts);
-
-  const words = Array.from(new Set([mode.targetWord, ...actors.map((a) => a.defineWord), ...extraWords]))
-    .map((w) => w.normalize('NFC'))
-    .filter(Boolean);
-  if (words.length) await admin.from('word_definitions').delete().in('word', words);
-
-  if (mode.sefariaReference) await admin.from('sefaria_cache').delete().eq('reference', mode.sefariaReference);
+  await deleteCacheRows(admin, {
+    texts: translationKeys(mode, actors),
+    words: [mode.targetWord, ...actors.map((a) => a.defineWord), ...extraWords],
+    reference: mode.sefariaReference,
+  });
 }
 
 // ---------------------------------------------------------------------------
