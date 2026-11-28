@@ -91,8 +91,14 @@ jobs:
       - name: Enable email confirmations (throwaway checkout only, never committed)
         run: sed -i 's/^enable_confirmations = false/enable_confirmations = true/' supabase/config.toml
 
-      - name: Start ephemeral local stack
-        run: supabase start
+      - name: Start ephemeral local stack (fresh free ports per attempt)
+        # Shared free-port starter (added in #329 for the integration jobs): picks
+        # fresh api/db/shadow/studio ports on each of 3 attempts, so a transient
+        # "failed to bind host port 0.0.0.0:54322/tcp: address already in use"
+        # can't fail this otherwise single-shot job. [local_smtp] stays 54324 (the
+        # round-trip mailbox reader defaults to it). The sed above runs first; the
+        # starter only rewrites port lines. See scripts/ci-start-ephemeral-stack.mjs.
+        run: node scripts/ci-start-ephemeral-stack.mjs
 
       - name: Write .env.local and export the local stack creds to the job env
         # sandbox:env writes .env.local (incl. the service-role key the spec reads
