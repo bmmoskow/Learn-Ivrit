@@ -25,10 +25,11 @@ import {
 //   • defineFirstTime            — click a word the FIRST time → define MISS, populate.
 //   • defineSubsequentTime       — click the SAME word again → define HIT (actor-aware).
 //
-// runCacheRoundtrip(browser, admin, mode, actors[]) is pure composition over
+// runTranslationRoundtrip(browser, admin, mode, actors[]) is pure composition over
 // those four: actors[0] is the INITIATOR (obtain+define first, then obtain+define
 // subsequent as its own self-reuse); every later actor just reuses (obtain+define
-// subsequent). The scenario specs differ ONLY in the actor list:
+// subsequent). The two scenarios differ ONLY in the actor list (they are two rows
+// of the table in translation-roundtrip.spec.ts):
 //   • user-initiated  — [user1, user2, guest]
 //   • guest-initiated — [guest, user1, user2]
 //
@@ -223,7 +224,7 @@ export const navButton = (page: Page, name: string) =>
 // ===========================================================================
 // Direct cache-state reads + deletes via the service role (table-specific
 // primitives; the MODES decide which ones apply, so the orchestrator stays
-// table-agnostic). The url-extraction spec also imports several of these.
+// table-agnostic).
 // ===========================================================================
 
 export async function translationRowsPresent(admin: SupabaseClient, texts: string[]): Promise<number> {
@@ -263,8 +264,8 @@ export async function definitionRowPresent(admin: SupabaseClient, word: string):
   return (await definitionAccess(admin, word)) !== null;
 }
 
-/** Delete cache rows by their keys — the single delete primitive shared by the
- *  harness cleanup and the url spec, so the delete logic lives in one place. */
+/** Delete cache rows by their keys — the single delete primitive the modes'
+ *  cleanup funnels through, so the delete logic lives in one place. */
 export async function deleteCacheRows(
   admin: SupabaseClient,
   opts: { texts?: string[]; words?: string[]; reference?: string | null },
@@ -297,7 +298,7 @@ export interface RoundtripMode {
   loadFirstTime(actor: Actor): Promise<void>;
   // Re-load the SAME Hebrew (should be a HIT). OPTIONAL: a mode without this
   // cannot be round-tripped (passage generation — see generationMode), and the
-  // type system forbids handing such a mode to runCacheRoundtrip.
+  // type system forbids handing such a mode to runTranslationRoundtrip.
   loadSubsequentTime?(actor: Actor): Promise<void>;
   // After a first-time obtain: assert this mode's translation cache row(s) exist.
   assertTranslationCached(admin: SupabaseClient, actors: Actor[]): Promise<void>;
@@ -312,8 +313,8 @@ export interface RoundtripMode {
 }
 
 // A mode that CAN be round-tripped: it provides a subsequent-obtain. Only these
-// are accepted by runCacheRoundtrip — so generation (no subsequent) is a compile
-// error there, not a runtime surprise.
+// are accepted by runTranslationRoundtrip — so generation (no subsequent) is a
+// compile error there, not a runtime surprise.
 export type RoundtripModeWithReuse = RoundtripMode & {
   loadSubsequentTime(actor: Actor): Promise<void>;
 };
@@ -377,7 +378,7 @@ export function pasteMode(): RoundtripModeWithReuse {
 
 // --- url mode --------------------------------------------------------------
 
-// The owned fixture used by url mode (same page the url-extraction spec uses).
+// The owned fixture page used by url mode.
 export const FIXTURE_URL =
   process.env.FIXTURE_ARTICLE_URL || 'https://learn-ivrit.com/test-fixtures/hebrew-article.html';
 export const FIXTURE_TARGET_WORD = 'פְּרָחִים'.normalize('NFC');
@@ -422,7 +423,7 @@ export async function probeFixture(
 
 /** url mode — sefaria_cache stores the extracted CONTENT, translation still via
  *  translation_cache. Needs the owned fixture page deployed (skip-guarded by the
- *  caller via probeFixture), exactly like url-extraction-roundtrip.spec.ts. */
+ *  caller via probeFixture). */
 export function urlMode(
   fixtureUrl: string = FIXTURE_URL,
   targetWord: string = FIXTURE_TARGET_WORD,
@@ -520,8 +521,8 @@ export function bibleMode(): RoundtripModeWithReuse {
 // cache_hit:false — there is nothing to reuse, and "generate again" yields
 // DIFFERENT Hebrew (a different cache key), never a HIT. So this mode implements
 // ONLY a first-time obtain and deliberately omits loadSubsequentTime — which
-// means TypeScript rejects it at runCacheRoundtrip (RoundtripModeWithReuse). Use
-// runPassageCreation for it instead: obtain once, then stop.
+// means TypeScript rejects it at runTranslationRoundtrip (RoundtripModeWithReuse).
+// Use runPassageCreation for it instead: obtain once, then stop.
 //
 // NOTE: not wired into any running spec by default (it would add real cost +
 // non-determinism, and the generate UI flow needs a live validation pass). It is
@@ -716,15 +717,15 @@ async function clearRun(admin: SupabaseClient, mode: RoundtripMode, actors: Acto
 /**
  * Run the full cross-actor roundtrip for `mode` over an ordered actor list.
  * actors[0] INITIATES (obtain+define first, then its own subsequent reuse);
- * every later actor reuses. Scenario 1 vs 2 differ ONLY in the list order.
+ * every later actor reuses. The two scenarios differ ONLY in the list order.
  */
-export async function runCacheRoundtrip(
+export async function runTranslationRoundtrip(
   browser: Browser,
   admin: SupabaseClient,
   mode: RoundtripModeWithReuse,
   specs: ActorSpec[],
 ): Promise<void> {
-  if (specs.length < 2) throw new Error('runCacheRoundtrip needs at least an initiator + one reuser');
+  if (specs.length < 2) throw new Error('runTranslationRoundtrip needs at least an initiator + one reuser');
   const actors: Actor[] = [];
   for (const spec of specs) actors.push(await makeActor(browser, spec));
   const [initiator, ...reusers] = actors;
