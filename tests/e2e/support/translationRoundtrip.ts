@@ -714,9 +714,17 @@ export async function defineFirstTime(
   return { definition, key };
 }
 
-/** Define the SAME word a SUBSEQUENT time → assert a HIT, actor-aware (same rule
- *  as obtain): authenticated → /define NOT called; guest → called + access_count
- *  bumped. Render must be byte-identical. */
+/** Define the SAME word a SUBSEQUENT time → assert a HIT, actor-aware. Render must
+ *  be byte-identical in both cases.
+ *   - authenticated: the client reads word_definitions itself (RLS allows it) and
+ *     serves WITHOUT a /define POST → assert the browser call-counter is unchanged.
+ *   - guest: the client's read is RLS-blocked, so it DOES POST /define and the edge
+ *     fn serves it from the server-side cache (#328). We prove that server-side hit
+ *     by the word_definitions.access_count BUMP, NOT by the browser /define call
+ *     counter: a guest's unauthenticated POST can slip past the page.route counter
+ *     (observed: the POST fires per the Playwright trace, yet the counter reads 0),
+ *     so the counter is unreliable here while the server-side access_count bump is
+ *     the authoritative signal that the guest reached the cache. */
 export async function defineSubsequentTime(
   actor: Actor,
   mode: RoundtripMode,
@@ -739,11 +747,12 @@ export async function defineSubsequentTime(
     await actor.page.waitForTimeout(1500);
     expect(actor.counts.define, `[${actor.label}] authenticated reuse must NOT call /define`).toBe(callsBefore);
   } else {
-    expect(
-      actor.counts.define,
-      `[${actor.label}] guest reuse DOES call /define (RLS blocks client read)`,
-    ).toBeGreaterThan(callsBefore);
-    await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).toBeGreaterThan(accessBefore);
+    // Guest hit the SERVER-SIDE cache: prove it by the access_count bump (#328), the
+    // authoritative signal — not the browser call-counter, which can miss the
+    // guest's unauthenticated /define POST (the POST does fire; see the comment above).
+    await expect
+      .poll(() => definitionAccess(admin, key), { timeout: 15000 })
+      .toBeGreaterThan(accessBefore);
   }
 }
 
