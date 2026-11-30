@@ -91,6 +91,11 @@ export interface Actor {
   // be guessed: the `text` each /translate chunk sent, and the `word` /define sent.
   translateTexts: Set<string>;
   defineWord: string;
+  // The exact `word` key the app queried word_definitions with, captured off the
+  // REST SELECT (which fires on a client-side cache HIT too, when /define is NOT
+  // called). Lets us delete a stale GLOBAL definition by its real key so the first
+  // measured define is a true MISS regardless of trim/normalization.
+  observedDefineKey: string;
   // Content extract-url returned (url mode), for a precise teardown.
   capturedContent: string;
   dispose(): Promise<void>;
@@ -129,6 +134,7 @@ export async function makeActor(browser: Browser, spec: ActorSpec): Promise<Acto
     counts: { translate: 0, define: 0, extract: 0, sefariaFetch: 0 },
     translateTexts: new Set<string>(),
     defineWord: '',
+    observedDefineKey: '',
     capturedContent: '',
     dispose: async () => {
       await context.close();
@@ -163,6 +169,20 @@ async function installCounters(actor: Actor): Promise<void> {
       if (typeof body.word === 'string') actor.defineWord = body.word.normalize('NFC');
     } catch {
       /* non-JSON — leave defineWord as-is */
+    }
+    return route.continue();
+  });
+
+  // word_definitions REST SELECT/UPDATE carry the EXACT key the client uses
+  // (?word=eq.<currentWord>). Capture it — this fires even on a client-side cache
+  // HIT, when /define is NOT called — so a stale GLOBAL row can be deleted by its
+  // real key (trim/normalization can't defeat the delete).
+  await page.route('**/rest/v1/word_definitions**', (route: Route) => {
+    try {
+      const w = new URL(route.request().url()).searchParams.get('word');
+      if (w && w.startsWith('eq.')) actor.observedDefineKey = w.slice(3).normalize('NFC');
+    } catch {
+      /* unparseable URL — leave observedDefineKey as-is */
     }
     return route.continue();
   });
@@ -648,8 +668,18 @@ async function clickWord(actor: Actor, mode: RoundtripMode): Promise<void> {
   await expect(actor.page.getByTestId('word-definition-popup')).toBeVisible({ timeout: 30000 });
 }
 
-/** Define the word for the FIRST time → assert a MISS (/define called) and that
- *  word_definitions was populated. Returns the rendered definition for reuse. */
+/** Define the word for the FIRST time → assert a true MISS (/define called) and
+ *  that word_definitions was populated. Returns the rendered definition for reuse.
+ *
+ *  word_definitions is GLOBAL + PERSISTENT, so the target word may already be cached
+ *  on the shared TEST backend from an earlier run/test. An AUTHENTICATED client
+ *  reads that cache CLIENT-SIDE (RLS allows it) and renders WITHOUT calling /define,
+ *  which makes a naive "first define is a MISS" check flaky. We force a deterministic
+ *  MISS: prime once; if it was served from a stale cache (no /define call), delete
+ *  the row by the app's OWN key (captured off the REST SELECT, so normalization
+ *  can't defeat the delete), reload to clear the in-page request cache, and click
+ *  again for a guaranteed MISS. Guests can't read the cache client-side, so their
+ *  first define is always a real call and takes the fast path. */
 export async function defineFirstTime(
   actor: Actor,
   mode: RoundtripMode,
@@ -657,11 +687,30 @@ export async function defineFirstTime(
 ): Promise<string> {
   const before = actor.counts.define;
   await clickWord(actor, mode);
-  const definition = await readDefinition(actor.page);
+  let definition = await readDefinition(actor.page);
   expect(definition.length, `[${actor.label}] first-time definition should render`).toBeGreaterThan(0);
-  expect(actor.counts.define, `[${actor.label}] first define must call /define (MISS)`).toBeGreaterThan(before);
+
+  if (actor.counts.define === before) {
+    // Served from a stale GLOBAL word_definitions row (client-side cache hit, no
+    // /define). Delete it by the app's own key, then remeasure a real MISS.
+    const staleKey = actor.observedDefineKey || actor.defineWord || mode.targetWord;
+    await deleteCacheRows(admin, { words: [staleKey] });
+    await mode.loadFirstTime(actor); // fresh page → clears the in-page request cache
+    const missBefore = actor.counts.define;
+    await clickWord(actor, mode);
+    definition = await readDefinition(actor.page);
+    expect(
+      definition.length,
+      `[${actor.label}] definition should render after clearing the stale cache`,
+    ).toBeGreaterThan(0);
+    expect(
+      actor.counts.define,
+      `[${actor.label}] first define must call /define (MISS) after clearing stale global cache (key="${staleKey}")`,
+    ).toBeGreaterThan(missBefore);
+  }
+
   await actor.page.waitForTimeout(1500); // let the edge fn persist the definition
-  const word = actor.defineWord || mode.targetWord;
+  const word = actor.defineWord || actor.observedDefineKey || mode.targetWord;
   await expect.poll(() => definitionAccess(admin, word), { timeout: 15000 }).not.toBeNull();
   return definition;
 }
@@ -704,7 +753,11 @@ export async function defineSubsequentTime(
 /** Every word_definitions key a run might touch: the mode's target word ∪ every
  *  word the actors' /define calls actually sent. */
 function definitionWords(mode: RoundtripMode, actors: Actor[]): string[] {
-  return Array.from(new Set([mode.targetWord, ...actors.map((a) => a.defineWord)].filter(Boolean)));
+  return Array.from(
+    new Set(
+      [mode.targetWord, ...actors.flatMap((a) => [a.defineWord, a.observedDefineKey])].filter(Boolean),
+    ),
+  );
 }
 
 /** Delete this run's rows (mode's translation cache + the global word_definitions)
