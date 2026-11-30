@@ -338,6 +338,10 @@ export interface RoundtripMode {
   // Current access_count sum across this mode's translation cache row(s) — a guest
   // HIT bumps it, which is the "served from cache, not re-paid" receipt.
   translationAccessSum(admin: SupabaseClient, actors: Actor[]): Promise<number>;
+  // How many translation cache rows this run's source occupies (paste = 1, url = N
+  // paragraphs, bible = 1 sefaria row). Every HIT bumps EACH row by +1, so one reuse
+  // raises the access SUM by exactly this count — the exact per-reuse delta.
+  translationRowCount(admin: SupabaseClient, actors: Actor[]): Promise<number>;
   // Delete exactly this mode's translation cache rows (word_definitions is global
   // and handled generically by the orchestrator).
   cleanupTranslation(admin: SupabaseClient, actors: Actor[]): Promise<void>;
@@ -399,6 +403,9 @@ export function pasteMode(): RoundtripModeWithReuse {
     },
     translationAccessSum(admin, actors) {
       return translationAccessSum(admin, translationCacheKeys([PASTE_TEXT], actors));
+    },
+    translationRowCount(admin, actors) {
+      return translationRowsPresent(admin, translationCacheKeys([PASTE_TEXT], actors));
     },
     async cleanupTranslation(admin, actors) {
       await deleteCacheRows(admin, { texts: translationCacheKeys([PASTE_TEXT], actors) });
@@ -492,6 +499,9 @@ export function urlMode(
     translationAccessSum(admin, actors) {
       return translationAccessSum(admin, translationCacheKeys([], actors));
     },
+    translationRowCount(admin, actors) {
+      return translationRowsPresent(admin, translationCacheKeys([], actors));
+    },
     async cleanupTranslation(admin, actors) {
       await deleteCacheRows(admin, { texts: translationCacheKeys([], actors), reference: fixtureUrl });
     },
@@ -544,6 +554,10 @@ export function bibleMode(): RoundtripModeWithReuse {
     translationAccessSum(admin) {
       return sefariaAccessSum(admin, BIBLE_REFERENCE);
     },
+    async translationRowCount(admin) {
+      // The bible shortcut uses ONE sefaria_cache row; each hit bumps it by +1.
+      return (await sefariaRowPresent(admin, BIBLE_REFERENCE)) ? 1 : 0;
+    },
     async cleanupTranslation(admin) {
       await deleteCacheRows(admin, { reference: BIBLE_REFERENCE });
     },
@@ -590,6 +604,9 @@ export function generationMode(): RoundtripMode {
     async translationAccessSum() {
       return 0;
     },
+    async translationRowCount() {
+      return 0; // generation caches nothing
+    },
     async cleanupTranslation() {
       /* no generation cache to clear */
     },
@@ -627,7 +644,7 @@ export async function obtainHebrewFirstTime(
   actor: Actor,
   mode: RoundtripMode,
   admin: SupabaseClient,
-): Promise<string> {
+): Promise<{ translation: string; rowCount: number }> {
   const before = actor.counts[mode.translateCountKey];
   await mode.loadFirstTime(actor);
   const translation = await readTranslation(actor.page);
@@ -637,8 +654,15 @@ export async function obtainHebrewFirstTime(
     `[${actor.label}] first obtain must call the edge fn (MISS)`,
   ).toBeGreaterThan(before);
   await settleObtain(actor, mode);
+  // PRESENT after the first call.
   await mode.assertTranslationCached(admin, [actor]);
-  return translation;
+  // FRESH-FILL VALUE: a brand-new MISS inserts access_count = 0 (no hit yet). Exact,
+  // polled (the write may land slightly after render). Reliable for paste; best-
+  // effort for url (multiple rows / timing).
+  await expect.poll(() => mode.translationAccessSum(admin, [actor]), { timeout: 15000 }).toBe(0);
+  // How many rows this run occupies — the exact per-reuse access-sum delta.
+  const rowCount = await mode.translationRowCount(admin, [actor]);
+  return { translation, rowCount };
 }
 
 /** Obtain the SAME Hebrew a SUBSEQUENT time → assert a HIT, actor-aware:
@@ -651,6 +675,7 @@ export async function obtainHebrewSubsequentTime(
   admin: SupabaseClient,
   expectedTranslation: string,
   allActors: Actor[],
+  rowCount: number,
 ): Promise<void> {
   const callsBefore = actor.counts[mode.translateCountKey];
   const accessBefore = await mode.translationAccessSum(admin, allActors);
@@ -662,23 +687,23 @@ export async function obtainHebrewSubsequentTime(
   ).toBe(expectedTranslation);
 
   if (actor.spec.kind === 'authenticated') {
-    // Client reads the cache itself → no edge call at all.
+    // Client reads the cache itself → no edge call at all. (The guest's edge call,
+    // by contrast, can slip past the browser counter, so we do NOT assert a guest
+    // call count — the exact access-sum bump below is the authoritative hit proof.)
     await actor.page.waitForTimeout(1500);
     expect(
       actor.counts[mode.translateCountKey],
       `[${actor.label}] authenticated reuse must NOT call the edge fn`,
     ).toBe(callsBefore);
-  } else {
-    // Guest can't read the cache → edge IS called, but served from cache
-    // (access_count bumped) instead of re-paying Gemini.
-    expect(
-      actor.counts[mode.translateCountKey],
-      `[${actor.label}] guest reuse DOES call the edge fn (RLS blocks client read)`,
-    ).toBeGreaterThan(callsBefore);
-    await expect
-      .poll(() => mode.translationAccessSum(admin, allActors), { timeout: 15000 })
-      .toBeGreaterThan(accessBefore);
   }
+
+  // EXACT per-reuse hit: every HIT (authenticated client RPC OR guest edge) bumps
+  // EACH row's access_count by +1, so one reuse raises the sum by exactly rowCount.
+  // Poll-to-EXACT: the bumps are fire-and-forget async, so polling waits for the
+  // value to settle, and a double-count overshoots and correctly fails.
+  await expect
+    .poll(() => mode.translationAccessSum(admin, allActors), { timeout: 15000 })
+    .toBe(accessBefore + rowCount);
 }
 
 /** Click the target word and wait for the definition popup (actor-agnostic). */
@@ -713,10 +738,13 @@ export async function defineFirstTime(
   // on hit or miss). Used for byte-exact DB reads in the reuse steps + teardown.
   const key = actor.observedDefineKey || actor.defineWord || mode.targetWord;
 
-  // The cache is populated — prove it by the row being present (works whether this
-  // click was a network miss that inserted it, or a client-side hit on a row that
-  // already existed).
-  await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).not.toBeNull();
+  // PRESENT + exact FRESH-FILL VALUE: a brand-new define inserts access_count = 1
+  // (define.ts upsert). `.toBe(1)` both proves the row exists and that this was a
+  // genuinely fresh fill. CAVEAT: this only holds if the up-front cleanup actually
+  // cleared any pre-existing GLOBAL row for this word; if it surfaces as > 1 in CI,
+  // the cleanup didn't match the stored key (the normalization issue) — that is a
+  // real signal to report, NOT something to paper over.
+  await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).toBe(1);
   return { definition, key };
 }
 
@@ -750,16 +778,18 @@ export async function defineSubsequentTime(
   ).toBe(expectedDefinition);
 
   if (actor.spec.kind === 'authenticated') {
+    // Client reads word_definitions itself (RLS allows it) → no /define POST.
     await actor.page.waitForTimeout(1500);
     expect(actor.counts.define, `[${actor.label}] authenticated reuse must NOT call /define`).toBe(callsBefore);
-  } else {
-    // Guest hit the SERVER-SIDE cache: prove it by the access_count bump (#328), the
-    // authoritative signal — not the browser call-counter, which can miss the
-    // guest's unauthenticated /define POST (the POST does fire; see the comment above).
-    await expect
-      .poll(() => definitionAccess(admin, key), { timeout: 15000 })
-      .toBeGreaterThan(accessBefore);
   }
+
+  // EXACT per-reuse hit: every HIT bumps the definition row by +1 — the authenticated
+  // client's update (useWordDefinitionPopup) OR the guest edge serving from the
+  // server-side cache (#328). This access_count bump is the authoritative hit proof
+  // for BOTH kinds (the guest's unauthenticated /define POST can slip past the
+  // browser counter, so we no longer assert that count — see #336). Poll-to-EXACT so
+  // the async bump settles and a double-count overshoots and correctly fails.
+  await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).toBe(accessBefore + 1);
 }
 
 // ===========================================================================
@@ -814,19 +844,26 @@ export async function runTranslationRoundtrip(
     // Up-front clear so pass 1 is a guaranteed MISS even after a prior crashed run.
     await clearRun(admin, mode, actors);
 
+    // ABSENT at the outset: the translation cache must be empty before we populate
+    // it (proves the first obtain genuinely fills it rather than riding a stale row).
+    await mode.assertTranslationCleared(admin, actors);
+
     // --- Initiator: obtain + define for the FIRST TIME (populate the caches) ---
-    const translation = await obtainHebrewFirstTime(initiator, mode, admin);
-    // defineFirstTime returns the canonical RAW word_definitions key it established,
-    // so every reuse check below reads the stored row byte-exactly.
+    // rowCount = how many translation rows this source occupies (the exact per-reuse
+    // access-sum delta). defineFirstTime returns the canonical RAW word_definitions
+    // key, so every reuse check below reads the stored row byte-exactly.
+    const { translation, rowCount } = await obtainHebrewFirstTime(initiator, mode, admin);
     const { definition, key: defineKey } = await defineFirstTime(initiator, mode, admin);
 
     // --- Initiator: SUBSEQUENT obtain + define (its own same-actor reuse) -------
-    await obtainHebrewSubsequentTime(initiator, mode, admin, translation, actors);
+    await obtainHebrewSubsequentTime(initiator, mode, admin, translation, actors, rowCount);
     await defineSubsequentTime(initiator, mode, admin, definition, defineKey);
 
     // --- Each later actor: SUBSEQUENT obtain + define (cross-actor reuse) -------
+    // Net result after all H = actors.length hits: each translation row 0 → H
+    // (sum = H × rowCount); the definition row 1 → 1 + H.
     for (const actor of reusers) {
-      await obtainHebrewSubsequentTime(actor, mode, admin, translation, actors);
+      await obtainHebrewSubsequentTime(actor, mode, admin, translation, actors, rowCount);
       await defineSubsequentTime(actor, mode, admin, definition, defineKey);
     }
   } finally {
