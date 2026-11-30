@@ -481,7 +481,13 @@ export function urlMode(
     async assertTranslationCached(admin, actors) {
       const keys = translationCacheKeys([], actors);
       await expect.poll(() => translationRowsPresent(admin, keys), { timeout: 15000 }).toBeGreaterThan(0);
-      await expect.poll(() => sefariaRowPresent(admin, fixtureUrl), { timeout: 15000 }).toBe(true);
+      // The URL-content cache (sefaria_cache) is AUTHENTICATED-ONLY: useTranslationPanel
+      // only writes it under `if (!isGuest && user)`, and there is no server-side guest
+      // fallback (unlike translate/define #327/#328). So a guest's URL load legitimately
+      // leaves no sefaria_cache row — only require it when an authenticated actor loaded.
+      if (actors.some((a) => a.spec.kind === 'authenticated')) {
+        await expect.poll(() => sefariaRowPresent(admin, fixtureUrl), { timeout: 15000 }).toBe(true);
+      }
     },
     translationAccessSum(admin, actors) {
       return translationAccessSum(admin, translationCacheKeys([], actors));
