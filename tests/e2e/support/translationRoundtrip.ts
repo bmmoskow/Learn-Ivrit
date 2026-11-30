@@ -91,10 +91,11 @@ export interface Actor {
   // be guessed: the `text` each /translate chunk sent, and the `word` /define sent.
   translateTexts: Set<string>;
   defineWord: string;
-  // The exact `word` key the app queried word_definitions with, captured off the
-  // REST SELECT (which fires on a client-side cache HIT too, when /define is NOT
-  // called). Lets us delete a stale GLOBAL definition by its real key so the first
-  // measured define is a true MISS regardless of trim/normalization.
+  // The exact, RAW (un-normalized) `word` key the app queried word_definitions
+  // with, captured off the REST SELECT (which fires on a client-side cache HIT too,
+  // when /define is NOT called). Byte-identical to what the client stores/queries,
+  // so deleting by it clears a stale GLOBAL definition even when the vowel-point
+  // ordering wouldn't survive an NFC round-trip.
   observedDefineKey: string;
   // Content extract-url returned (url mode), for a precise teardown.
   capturedContent: string;
@@ -174,13 +175,17 @@ async function installCounters(actor: Actor): Promise<void> {
   });
 
   // word_definitions REST SELECT/UPDATE carry the EXACT key the client uses
-  // (?word=eq.<currentWord>). Capture it — this fires even on a client-side cache
-  // HIT, when /define is NOT called — so a stale GLOBAL row can be deleted by its
-  // real key (trim/normalization can't defeat the delete).
+  // (?word=eq.<currentWord>). Capture it RAW — this fires even on a client-side
+  // cache HIT, when /define is NOT called — so a stale GLOBAL row can be deleted by
+  // its real key. We DELIBERATELY do NOT .normalize() here: Hebrew vowel-point
+  // ordering need not survive an NFC round-trip byte-for-byte, and Postgres `=` is
+  // byte-exact, so a re-normalized key could silently miss the stored row.
+  // URLSearchParams.get() already percent-decodes, so this is the exact bytes the
+  // client sent and the DB stored.
   await page.route('**/rest/v1/word_definitions**', (route: Route) => {
     try {
       const w = new URL(route.request().url()).searchParams.get('word');
-      if (w && w.startsWith('eq.')) actor.observedDefineKey = w.slice(3).normalize('NFC');
+      if (w && w.startsWith('eq.')) actor.observedDefineKey = w.slice(3);
     } catch {
       /* unparseable URL — leave observedDefineKey as-is */
     }
@@ -288,13 +293,19 @@ export async function definitionRowPresent(admin: SupabaseClient, word: string):
  *  cleanup funnels through, so the delete logic lives in one place. */
 export async function deleteCacheRows(
   admin: SupabaseClient,
-  opts: { texts?: string[]; words?: string[]; reference?: string | null },
+  opts: { texts?: string[]; words?: string[]; rawWords?: string[]; reference?: string | null },
 ): Promise<void> {
   const texts = (opts.texts ?? []).map((t) => t.normalize('NFC')).filter(Boolean);
   if (texts.length) await admin.from('translation_cache').delete().in('hebrew_text', texts);
 
   const words = Array.from(new Set((opts.words ?? []).map((w) => w.normalize('NFC')).filter(Boolean)));
   if (words.length) await admin.from('word_definitions').delete().in('word', words);
+
+  // EXACT, un-normalized word_definitions keys. The client stores/queries the raw
+  // key and Postgres `in`/`=` is byte-exact, so NFC-normalizing here (as `words`
+  // does) could miss the stored row — defeating the whole point of capturing it.
+  const rawWords = Array.from(new Set((opts.rawWords ?? []).filter(Boolean)));
+  if (rawWords.length) await admin.from('word_definitions').delete().in('word', rawWords);
 
   if (opts.reference) await admin.from('sefaria_cache').delete().eq('reference', opts.reference);
 }
@@ -684,35 +695,52 @@ export async function defineFirstTime(
   actor: Actor,
   mode: RoundtripMode,
   admin: SupabaseClient,
-): Promise<string> {
-  const before = actor.counts.define;
+): Promise<{ definition: string; key: string }> {
+  // Step 1 — PRIME click. Its only jobs are to DISCOVER the app's exact raw key
+  // (the REST SELECT fires on hit AND miss) and to detect whether a stale GLOBAL
+  // row served it. We never trust this click as the measured miss.
+  const primeBefore = actor.counts.define;
   await clickWord(actor, mode);
-  let definition = await readDefinition(actor.page);
-  expect(definition.length, `[${actor.label}] first-time definition should render`).toBeGreaterThan(0);
+  const primed = await readDefinition(actor.page);
+  expect(primed.length, `[${actor.label}] prime-click definition should render`).toBeGreaterThan(0);
 
-  if (actor.counts.define === before) {
-    // Served from a stale GLOBAL word_definitions row (client-side cache hit, no
-    // /define). Delete it by the app's own key, then remeasure a real MISS.
-    const staleKey = actor.observedDefineKey || actor.defineWord || mode.targetWord;
-    await deleteCacheRows(admin, { words: [staleKey] });
-    await mode.loadFirstTime(actor); // fresh page → clears the in-page request cache
-    const missBefore = actor.counts.define;
-    await clickWord(actor, mode);
-    definition = await readDefinition(actor.page);
-    expect(
-      definition.length,
-      `[${actor.label}] definition should render after clearing the stale cache`,
-    ).toBeGreaterThan(0);
-    expect(
-      actor.counts.define,
-      `[${actor.label}] first define must call /define (MISS) after clearing stale global cache (key="${staleKey}")`,
-    ).toBeGreaterThan(missBefore);
+  const key = actor.observedDefineKey || actor.defineWord || mode.targetWord;
+
+  // Step 2 — GUARANTEE the row is gone before the measured click.
+  // If the prime click was itself a real miss, the edge fn inserts the row
+  // ASYNCHRONOUSLY; delete too early and that late insert resurrects it. So first
+  // wait for the insert to land, THEN delete. (A stale-hit prime inserts nothing,
+  // so delete straight away.)
+  if (actor.counts.define > primeBefore) {
+    await expect
+      .poll(() => definitionAccess(admin, key), { timeout: 15000 })
+      .not.toBeNull(); // the prime-miss insert has landed
   }
+  await deleteCacheRows(admin, { rawWords: [key] });
+  // Verify-gone guard: a surviving row here means the delete key didn't match the
+  // stored key — fail LOUDLY naming the key instead of the confusing downstream
+  // "Received: 0".
+  await expect
+    .poll(() => definitionAccess(admin, key), {
+      timeout: 15000,
+      message: `[${actor.label}] stale word_definitions row for key="${key}" could not be cleared — delete key mismatch?`,
+    })
+    .toBeNull();
 
-  await actor.page.waitForTimeout(1500); // let the edge fn persist the definition
-  const word = actor.defineWord || actor.observedDefineKey || mode.targetWord;
-  await expect.poll(() => definitionAccess(admin, word), { timeout: 15000 }).not.toBeNull();
-  return definition;
+  // Step 3 — the DEFINITIVE measured MISS. Reload (a fresh same-context nav is fine:
+  // there is NO client-side storage cache — the only client read is the SELECT,
+  // which now finds nothing) and click again.
+  await mode.loadFirstTime(actor);
+  const missBefore = actor.counts.define;
+  await clickWord(actor, mode);
+  const definition = await readDefinition(actor.page);
+  expect(definition.length, `[${actor.label}] definition should render on the measured click`).toBeGreaterThan(0);
+  expect(
+    actor.counts.define,
+    `[${actor.label}] first define must call /define (MISS) for key="${key}"`,
+  ).toBeGreaterThan(missBefore);
+  await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).not.toBeNull();
+  return { definition, key };
 }
 
 /** Define the SAME word a SUBSEQUENT time → assert a HIT, actor-aware (same rule
@@ -723,10 +751,12 @@ export async function defineSubsequentTime(
   mode: RoundtripMode,
   admin: SupabaseClient,
   expectedDefinition: string,
+  key: string,
 ): Promise<void> {
+  // `key` is the canonical RAW word_definitions key the initiator established, so
+  // DB reads here are byte-exact against the stored row (not an NFC guess).
   const callsBefore = actor.counts.define;
-  const word = actor.defineWord || mode.targetWord;
-  const accessBefore = (await definitionAccess(admin, word)) ?? 0;
+  const accessBefore = (await definitionAccess(admin, key)) ?? 0;
 
   await clickWord(actor, mode);
   expect(
@@ -742,7 +772,7 @@ export async function defineSubsequentTime(
       actor.counts.define,
       `[${actor.label}] guest reuse DOES call /define (RLS blocks client read)`,
     ).toBeGreaterThan(callsBefore);
-    await expect.poll(() => definitionAccess(admin, word), { timeout: 15000 }).toBeGreaterThan(accessBefore);
+    await expect.poll(() => definitionAccess(admin, key), { timeout: 15000 }).toBeGreaterThan(accessBefore);
   }
 }
 
@@ -760,11 +790,22 @@ function definitionWords(mode: RoundtripMode, actors: Actor[]): string[] {
   );
 }
 
+/** The RAW (un-normalized) word_definitions keys the actors actually queried —
+ *  the byte-exact keys rows are stored under. Deleted/asserted exactly. */
+function rawDefinitionKeys(actors: Actor[]): string[] {
+  return Array.from(new Set(actors.map((a) => a.observedDefineKey).filter(Boolean)));
+}
+
 /** Delete this run's rows (mode's translation cache + the global word_definitions)
- *  via the service role. Run up front (robust to a prior crashed run) and in teardown. */
+ *  via the service role. Run up front (robust to a prior crashed run) and in teardown.
+ *  Deletes word_definitions both by NFC-normalized candidates AND by the raw keys
+ *  the client actually used, so a non-NFC stored key can't survive. */
 async function clearRun(admin: SupabaseClient, mode: RoundtripMode, actors: Actor[]): Promise<void> {
   await mode.cleanupTranslation(admin, actors);
-  await deleteCacheRows(admin, { words: definitionWords(mode, actors) });
+  await deleteCacheRows(admin, {
+    words: definitionWords(mode, actors),
+    rawWords: rawDefinitionKeys(actors),
+  });
 }
 
 /**
@@ -789,24 +830,26 @@ export async function runTranslationRoundtrip(
 
     // --- Initiator: obtain + define for the FIRST TIME (populate the caches) ---
     const translation = await obtainHebrewFirstTime(initiator, mode, admin);
-    const definition = await defineFirstTime(initiator, mode, admin);
+    // defineFirstTime returns the canonical RAW word_definitions key it established,
+    // so every reuse check below reads the stored row byte-exactly.
+    const { definition, key: defineKey } = await defineFirstTime(initiator, mode, admin);
 
     // --- Initiator: SUBSEQUENT obtain + define (its own same-actor reuse) -------
     await obtainHebrewSubsequentTime(initiator, mode, admin, translation, actors);
-    await defineSubsequentTime(initiator, mode, admin, definition);
+    await defineSubsequentTime(initiator, mode, admin, definition, defineKey);
 
     // --- Each later actor: SUBSEQUENT obtain + define (cross-actor reuse) -------
     for (const actor of reusers) {
       await obtainHebrewSubsequentTime(actor, mode, admin, translation, actors);
-      await defineSubsequentTime(actor, mode, admin, definition);
+      await defineSubsequentTime(actor, mode, admin, definition, defineKey);
     }
   } finally {
     await clearRun(admin, mode, actors);
     // Prove cleanup removed our rows (and that the deletes used the same keys as
     // the writes). Trivially satisfied when nothing was written.
     await mode.assertTranslationCleared(admin, actors);
-    for (const w of definitionWords(mode, actors)) {
-      expect(await definitionAccess(admin, w)).toBeNull();
+    for (const w of [...definitionWords(mode, actors), ...rawDefinitionKeys(actors)]) {
+      expect(await definitionAccess(admin, w), `word_definitions row for "${w}" should be cleared`).toBeNull();
     }
     for (const a of actors) await a.dispose();
   }
