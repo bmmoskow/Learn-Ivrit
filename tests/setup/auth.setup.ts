@@ -4,7 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import {
   AUTH_FILE,
+  AUTH_FILE_2,
   FIXTURE_FILE,
+  FIXTURE_FILE_2,
   resolveBackend,
   resolveServiceRoleKey,
   type FixtureRecord,
@@ -42,13 +44,23 @@ const SEED_WORDS = [
   { hebrew_word: 'יֶלֶד', english_translation: 'child', transliteration: 'yeled' },
 ];
 
-setup('authenticate and seed a fixture user', async () => {
-  const { url, anon } = resolveBackend();
-
-  // Fail fast if the run can't be cleaned up afterwards: don't create a user the
-  // teardown won't be able to delete. (We don't use the key here — seeding goes
-  // through the user's own RLS — but asserting it now ties creation to deletion.)
-  resolveServiceRoleKey();
+/**
+ * Provision ONE disposable, confirmed, signed-in fixture user and persist its
+ * session as a Playwright storageState. Factored out so we can create more than
+ * one distinct account (user1 for every suite; user2 for the cross-actor
+ * cache-roundtrip scenarios) with byte-identical logic. `seedVocab` seeds the
+ * user's own vocabulary (needed by the authed TestPanel/Flashcard describes;
+ * the roundtrip's user2 doesn't need it, but seeding is harmless and keeps the
+ * two accounts symmetric).
+ */
+async function provisionFixtureUser(opts: {
+  url: string;
+  anon: string;
+  authFile: string;
+  fixtureFile: string;
+  seedVocab: boolean;
+}): Promise<void> {
+  const { url, anon, authFile, fixtureFile, seedVocab } = opts;
 
   // Capture EXACTLY what supabase-js persists, by giving the real library an
   // in-memory storage and letting it write the session itself. The storageState
@@ -86,11 +98,13 @@ setup('authenticate and seed a fixture user', async () => {
     throw new Error(`auth fixture signIn failed: ${signInError?.message ?? 'no session returned'}`);
   }
 
-  // Seed the user's own vocabulary (RLS lets a user insert their own rows).
-  const { error: seedError } = await sb
-    .from('vocabulary_words')
-    .insert(SEED_WORDS.map((w) => ({ user_id: data.user!.id, ...w, definition: w.english_translation })));
-  if (seedError) throw new Error(`auth fixture vocabulary seed failed: ${seedError.message}`);
+  if (seedVocab) {
+    // Seed the user's own vocabulary (RLS lets a user insert their own rows).
+    const { error: seedError } = await sb
+      .from('vocabulary_words')
+      .insert(SEED_WORDS.map((w) => ({ user_id: data.user!.id, ...w, definition: w.english_translation })));
+    if (seedError) throw new Error(`auth fixture vocabulary seed failed: ${seedError.message}`);
+  }
 
   // supabase-js has now persisted the session into `store` under its own key(s).
   const localStorageEntries = [...store.entries()].map(([name, value]) => ({ name, value }));
@@ -105,12 +119,29 @@ setup('authenticate and seed a fixture user', async () => {
     origins: [{ origin: 'http://localhost:4173', localStorage: localStorageEntries }],
   };
 
-  fs.mkdirSync(path.dirname(AUTH_FILE), { recursive: true });
-  fs.writeFileSync(AUTH_FILE, JSON.stringify(storageState, null, 2));
+  fs.mkdirSync(path.dirname(authFile), { recursive: true });
+  fs.writeFileSync(authFile, JSON.stringify(storageState, null, 2));
 
   // Record who to delete in teardown. Written last, so its presence means the
   // user was fully created — if setup throws earlier, teardown finds no record
   // and correctly does nothing.
   const record: FixtureRecord = { userId: data.user.id, email };
-  fs.writeFileSync(FIXTURE_FILE, JSON.stringify(record, null, 2));
+  fs.writeFileSync(fixtureFile, JSON.stringify(record, null, 2));
+}
+
+setup('authenticate and seed a fixture user', async () => {
+  const { url, anon } = resolveBackend();
+
+  // Fail fast if the run can't be cleaned up afterwards: don't create a user the
+  // teardown won't be able to delete. (We don't use the key here — seeding goes
+  // through the user's own RLS — but asserting it now ties creation to deletion.)
+  resolveServiceRoleKey();
+
+  // user1 — the primary account every authed describe uses (seeded vocabulary).
+  await provisionFixtureUser({ url, anon, authFile: AUTH_FILE, fixtureFile: FIXTURE_FILE, seedVocab: true });
+
+  // user2 — the SECOND distinct account the cross-actor cache-roundtrip scenarios
+  // use so "another user reuses the cache" is genuinely a different account.
+  // Created the same programmatic way (no extra secret); teardown deletes both.
+  await provisionFixtureUser({ url, anon, authFile: AUTH_FILE_2, fixtureFile: FIXTURE_FILE_2, seedVocab: false });
 });
