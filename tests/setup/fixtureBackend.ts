@@ -19,12 +19,29 @@ const AUTH_DIR = path.resolve(REPO_ROOT, 'playwright/.auth');
 // The Playwright storageState — a genuine signed-in Supabase session.
 export const AUTH_FILE = path.join(AUTH_DIR, 'user.json');
 
-// Records the fixture user so the teardown project can delete it (and, via
-// ON DELETE CASCADE on user_id -> auth.users, everything it created) after the
+// A SECOND distinct authenticated fixture user. The cross-actor cache-roundtrip
+// scenarios (tests/e2e/cache-roundtrip-*.spec.ts) need two different signed-in
+// accounts — "user1" and "user2" — so "another user reuses the cache" is a
+// genuinely different account, not the same session twice. Provisioned exactly
+// like user1 (programmatic signUp; no extra secret), and deleted by the same
+// teardown. The single-actor suites only ever use AUTH_FILE, so this is inert
+// for them.
+export const AUTH_FILE_2 = path.join(AUTH_DIR, 'user2.json');
+
+// Records the fixture user(s) so the teardown project can delete them (and, via
+// ON DELETE CASCADE on user_id -> auth.users, everything they created) after the
 // e2e run. Lives alongside user.json under the gitignored playwright/.auth dir.
 export const FIXTURE_FILE = path.join(AUTH_DIR, 'fixture.json');
+export const FIXTURE_FILE_2 = path.join(AUTH_DIR, 'fixture2.json');
 
 export type FixtureRecord = { userId: string; email: string };
+
+// Maps the roundtrip harness's authenticated-actor identity to its storageState
+// file, so the harness never hard-codes a path per identity.
+export type AuthIdentity = 'user1' | 'user2';
+export function authFileForIdentity(identity: AuthIdentity): string {
+  return identity === 'user2' ? AUTH_FILE_2 : AUTH_FILE;
+}
 
 function parseEnvFile(file: string): Record<string, string> {
   const out: Record<string, string> = {};
