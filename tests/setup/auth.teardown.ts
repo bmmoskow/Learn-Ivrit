@@ -1,9 +1,11 @@
 import { test as teardown } from '@playwright/test';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import {
   AUTH_FILE,
+  AUTH_FILE_2,
   FIXTURE_FILE,
+  FIXTURE_FILE_2,
   resolveBackend,
   resolveServiceRoleKey,
   type FixtureRecord,
@@ -23,22 +25,22 @@ import {
 // user AND everything it created. Gemini is stubbed in e2e, so nothing reaches
 // the global translation_cache / api_usage_logs.
 
-teardown('delete the fixture user and all its data', async () => {
+/** Delete one fixture user (if its record exists) and drop its local artifacts.
+ *  Safe to call for a user that was never created — a missing record is a no-op,
+ *  so this works whether setup made one account or two. */
+async function deleteFixtureUser(
+  admin: SupabaseClient,
+  fixtureFile: string,
+  authFile: string,
+): Promise<void> {
   let record: FixtureRecord;
   try {
-    record = JSON.parse(fs.readFileSync(FIXTURE_FILE, 'utf8')) as FixtureRecord;
+    record = JSON.parse(fs.readFileSync(fixtureFile, 'utf8')) as FixtureRecord;
   } catch {
-    // No fixture record: setup never finished creating a user (it writes this
-    // file last), so there is nothing to clean up.
+    // No fixture record: setup never finished creating this user (it writes the
+    // record file last), so there is nothing to clean up.
     return;
   }
-
-  const { url } = resolveBackend();
-  const serviceRoleKey = resolveServiceRoleKey();
-
-  const admin = createClient(url, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
 
   const { error } = await admin.auth.admin.deleteUser(record.userId);
   if (error) {
@@ -48,13 +50,26 @@ teardown('delete the fixture user and all its data', async () => {
   }
 
   // Drop the local artifacts so a stale id/session can't be reused by a later
-  // run that somehow skips setup. (setup regenerates both, since e2e depends on
-  // it.)
-  for (const file of [FIXTURE_FILE, AUTH_FILE]) {
+  // run that somehow skips setup. (setup regenerates both, since e2e depends on it.)
+  for (const file of [fixtureFile, authFile]) {
     try {
       fs.rmSync(file);
     } catch {
       /* already gone */
     }
   }
+}
+
+teardown('delete the fixture users and all their data', async () => {
+  const { url } = resolveBackend();
+  const serviceRoleKey = resolveServiceRoleKey();
+
+  const admin = createClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // Delete both accounts setup may have created (user2 only exists for the
+  // cross-actor roundtrip, but deletion is a no-op when its record is absent).
+  await deleteFixtureUser(admin, FIXTURE_FILE, AUTH_FILE);
+  await deleteFixtureUser(admin, FIXTURE_FILE_2, AUTH_FILE_2);
 });
