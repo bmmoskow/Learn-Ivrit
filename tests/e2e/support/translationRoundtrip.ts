@@ -571,7 +571,12 @@ export function bibleMode(): RoundtripModeWithReuse {
     await page.locator('select').first().selectOption(BIBLE_BOOK);
     await page.getByPlaceholder('Chapter').fill(String(BIBLE_CHAPTER));
     await page.getByRole('button', { name: 'Load', exact: true }).click();
-    await expect(page.getByText(BIBLE_TARGET_PATTERN).first()).toBeVisible({ timeout: 30000 });
+    // Wait for the CLICKABLE verse word, not just any match: the nav label
+    // "בראשית 1 / Genesis 1" also matches the (points-optional) skeleton pattern,
+    // so match the cursor-pointer word span to prove the verse itself rendered.
+    await expect(
+      page.locator('span.cursor-pointer').filter({ hasText: BIBLE_TARGET_PATTERN }).first(),
+    ).toBeVisible({ timeout: 30000 });
   }
   return {
     name: 'bible',
@@ -746,16 +751,23 @@ export async function obtainHebrewSubsequentTime(
 /** Locate the CLICKABLE target word on screen. Uses the mode's mark-order-tolerant
  *  pattern when set (bible — see targetWordPattern), else the literal targetWord.
  *
- *  The pattern branch scopes to a word <span>. SyncedTextDisplay renders each word
- *  as its own `<span onClick>` inside one `<p>`, and a regex getByText would ALSO
- *  match that enclosing `<p>` (its text contains the word); `.first()` then picks the
- *  `<p>` ancestor, whose click doesn't hit the per-word onClick, so the definition
- *  popup never opens. Constraining to `span` can only ever resolve to a word span.
- *  (The literal-string branch doesn't need this — getByText(string) returns the
- *  smallest matching element, i.e. the word span, not the `<p>`.) */
+ *  The pattern branch scopes to a CLICKABLE word span (`span.cursor-pointer`).
+ *  SyncedTextDisplay renders each word as its own `<span onClick>` with the
+ *  `cursor-pointer` class; decorative text is not. Two non-clickable things would
+ *  otherwise be picked by `.first()` ahead of the verse word and swallow the click
+ *  (so no popup ever opens):
+ *    • the enclosing `<p>` — a bare regex getByText matches it too (its text
+ *      contains the word), and it has no per-word onClick;
+ *    • the Bible nav label "<hebrewName> <chapter> / <name> <chapter>", whose
+ *      hebrewName for Genesis is בראשית — the UNVOCALISED consonant skeleton
+ *      ב-ר-א-ש-י-ת, which the (points-optional) pattern matches, and which sits
+ *      ABOVE the verses in the DOM. It is a plain <span>, not cursor-pointer.
+ *  Constraining to `span.cursor-pointer` excludes both and resolves only to the
+ *  clickable verse word. (The literal-string branch doesn't need this — getByText
+ *  (string) returns the smallest matching element, i.e. the word span.) */
 function targetWordLocator(actor: Actor, mode: RoundtripMode) {
   return mode.targetWordPattern
-    ? actor.page.locator('span').filter({ hasText: mode.targetWordPattern }).first()
+    ? actor.page.locator('span.cursor-pointer').filter({ hasText: mode.targetWordPattern }).first()
     : actor.page.getByText(mode.targetWord).first();
 }
 
