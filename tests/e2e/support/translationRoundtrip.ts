@@ -743,10 +743,20 @@ export async function obtainHebrewSubsequentTime(
     .toBe(accessBefore + rowCount);
 }
 
-/** Locate the target word on screen. Uses the mode's mark-order-tolerant pattern
- *  when set (bible — see targetWordPattern), else the literal targetWord. */
+/** Locate the CLICKABLE target word on screen. Uses the mode's mark-order-tolerant
+ *  pattern when set (bible — see targetWordPattern), else the literal targetWord.
+ *
+ *  The pattern branch scopes to a word <span>. SyncedTextDisplay renders each word
+ *  as its own `<span onClick>` inside one `<p>`, and a regex getByText would ALSO
+ *  match that enclosing `<p>` (its text contains the word); `.first()` then picks the
+ *  `<p>` ancestor, whose click doesn't hit the per-word onClick, so the definition
+ *  popup never opens. Constraining to `span` can only ever resolve to a word span.
+ *  (The literal-string branch doesn't need this — getByText(string) returns the
+ *  smallest matching element, i.e. the word span, not the `<p>`.) */
 function targetWordLocator(actor: Actor, mode: RoundtripMode) {
-  return actor.page.getByText(mode.targetWordPattern ?? mode.targetWord).first();
+  return mode.targetWordPattern
+    ? actor.page.locator('span').filter({ hasText: mode.targetWordPattern }).first()
+    : actor.page.getByText(mode.targetWord).first();
 }
 
 /** Click the target word and wait for the definition popup (actor-agnostic). */
