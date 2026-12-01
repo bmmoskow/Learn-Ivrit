@@ -4,7 +4,8 @@ import {
   makeAdmin,
   pasteMode,
   urlMode,
-  bibleMode,
+  bibleGenesis1,
+  bibleIIChronicles36,
   runTranslationRoundtrip,
   type ActorSpec,
   type RoundtripModeWithReuse,
@@ -61,13 +62,18 @@ const ORDERINGS: { name: string; actors: ActorSpec[] }[] = [
 //
 // bible exercises a DIFFERENT cache (sefaria_cache) and endpoint (/sefaria-fetch),
 // which is server-side for guests too, so it proves the mode abstraction really does
-// decouple the orchestrator from the cache. Its earlier load-time failure was the
-// target word: the app renders Sefaria's Hebrew WITHOUT NFC-normalizing, so the
-// on-screen first word of Genesis 1:1 carries its niqqud in a raw combining-mark
-// order that is byte-different from an NFC literal; bibleMode now matches it with a
-// consonant-skeleton regex (targetWordPattern) and declares its fresh sefaria_cache
-// access_count of 1 (freshTranslationAccess) — see translationRoundtrip.ts.
-const MODES: (() => RoundtripModeWithReuse)[] = [pasteMode, urlMode, bibleMode];
+// decouple the orchestrator from the cache. It renders Sefaria's Hebrew WITHOUT
+// NFC-normalizing, so bibleMode matches the on-screen word with a consonant-skeleton
+// regex and declares its fresh sefaria_cache access_count of 1 — see
+// translationRoundtrip.ts. Two passages run:
+//   • Genesis 1          — the PATHOLOGICAL first chapter (book name == verse-1 word
+//                          → nav-label collision; the <big> drop-cap).
+//   • II Chronicles 36   — the ORDINARY counterpart AND the last chapter of the
+//                          Tanach: a space in the book reference ("II Chronicles.36"
+//                          → %20) and the far end of the corpus, with no collision.
+// Caching itself is reference-agnostic, so these two cover the input/locator edges
+// without an interior chapter adding anything the roundtrip would exercise.
+const MODES: (() => RoundtripModeWithReuse)[] = [pasteMode, urlMode, bibleGenesis1, bibleIIChronicles36];
 
 // ---------------------------------------------------------------------------
 // The test, defined ONCE. One (ordering × mode) pair = one always-run test.
