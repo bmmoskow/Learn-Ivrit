@@ -4,6 +4,7 @@ import {
   makeAdmin,
   pasteMode,
   urlMode,
+  bibleMode,
   runTranslationRoundtrip,
   type ActorSpec,
   type RoundtripModeWithReuse,
@@ -21,11 +22,10 @@ import {
 // than quietly skipping — that is intended, so a missing prerequisite can't hide a
 // regression.
 //
-// Modes: paste (translation_cache) and url (sefaria_cache content +
-// translation_cache). bible (the sefaria_cache full-translation shortcut — a
-// DIFFERENT cache + endpoint) is still built in the harness but is NOT wired in
-// below yet: see the NOTE on MODES. All real work lives in
-// ./support/translationRoundtrip.ts.
+// Modes: paste (translation_cache), url (sefaria_cache content + translation_cache),
+// and bible (the sefaria_cache full-translation shortcut — a DIFFERENT cache AND a
+// different endpoint, /sefaria-fetch, that is server-side for guests too). All real
+// work lives in ./support/translationRoundtrip.ts.
 //
 // NOTE: passage GENERATION is deliberately NOT here. It has no self-recheck and no
 // reuse (generation has no content cache — see generationMode / runPassageCreation
@@ -59,13 +59,15 @@ const ORDERINGS: { name: string; actors: ActorSpec[] }[] = [
 
 // Mode BUILDERS — each returns a fresh (pure, no-I/O) mode object.
 //
-// NOTE: bibleMode is intentionally NOT in this list yet. On its first real CI run it
-// failed at load time — the rendered first word of Genesis 1:1 never matched the
-// hard-coded BIBLE_TARGET_WORD (the exact vocalization/tokenization needs a live
-// validation pass). bibleMode is still defined in the harness; add it back here once
-// the real rendered token is confirmed against a live run. Dropping it here lets the
-// paste + url cases (the stale-cache fix) go green and promote.
-const MODES: (() => RoundtripModeWithReuse)[] = [pasteMode, urlMode];
+// bible exercises a DIFFERENT cache (sefaria_cache) and endpoint (/sefaria-fetch),
+// which is server-side for guests too, so it proves the mode abstraction really does
+// decouple the orchestrator from the cache. Its earlier load-time failure was the
+// target word: the app renders Sefaria's Hebrew WITHOUT NFC-normalizing, so the
+// on-screen first word of Genesis 1:1 carries its niqqud in a raw combining-mark
+// order that is byte-different from an NFC literal; bibleMode now matches it with a
+// consonant-skeleton regex (targetWordPattern) and declares its fresh sefaria_cache
+// access_count of 1 (freshTranslationAccess) — see translationRoundtrip.ts.
+const MODES: (() => RoundtripModeWithReuse)[] = [pasteMode, urlMode, bibleMode];
 
 // ---------------------------------------------------------------------------
 // The test, defined ONCE. One (ordering × mode) pair = one always-run test.
