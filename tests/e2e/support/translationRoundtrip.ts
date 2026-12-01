@@ -321,11 +321,31 @@ export async function deleteCacheRows(
 export interface RoundtripMode {
   name: string;
   // A distinctive Hebrew word present in the source, clickable for the define step.
+  // This is the CANONICAL (NFC) form used for cache-key seeding, define-row cleanup,
+  // and assertion messages. For LOCATING/clicking the word on screen, prefer
+  // targetWordPattern when set (see below) — the rendered bytes may not be NFC.
   targetWord: string;
+  // OPTIONAL regex used to FIND the target word in the DOM, when the rendered bytes
+  // can't be matched by the literal targetWord. bible needs this: Sefaria renders
+  // niqqud/marks in a raw (non-NFC) combining-mark ORDER (e.g. dagesh before sheva),
+  // so the fully-pointed word on screen is byte-different from the NFC literal even
+  // though it looks identical — and Playwright's getByText is byte-exact. A
+  // consonant-skeleton regex that tolerates any interspersed points matches
+  // regardless of mark order or Sefaria version. paste/url render exactly the text
+  // we authored, so they leave this unset and match by the literal.
+  targetWordPattern?: RegExp;
   // Which per-actor counter tracks THIS mode's translation-producing edge call:
   //   'translate'    — paste/url (the panel translates each chunk via /translate).
   //   'sefariaFetch' — bible (the full translation is served by /sefaria-fetch).
   translateCountKey: 'translate' | 'sefariaFetch';
+  // The EXACT access_count SUM this mode's cache row(s) hold immediately after a
+  // brand-new first-time fill, BEFORE any reuse hit. It differs by table:
+  //   • translation_cache (paste/url) inserts fresh at access_count = 0.
+  //   • sefaria_cache (bible) inserts fresh at access_count = 1 (server insert AND
+  //     the column default are 1).
+  // obtainHebrewFirstTime asserts the fresh sum equals this, so the "fresh fill"
+  // proof is exact per-mode rather than hard-coding one table's convention.
+  freshTranslationAccess: number;
   // Load the Hebrew source into a FRESH page for the FIRST time (a MISS), leaving
   // the target word rendered and clickable.
   loadFirstTime(actor: Actor): Promise<void>;
@@ -395,6 +415,7 @@ export function pasteMode(): RoundtripModeWithReuse {
     name: 'paste',
     targetWord: PASTE_TARGET_WORD,
     translateCountKey: 'translate',
+    freshTranslationAccess: 0, // translation_cache inserts fresh at 0
     loadFirstTime: load,
     loadSubsequentTime: load, // same known text each time
     async assertTranslationCached(admin, actors) {
@@ -483,6 +504,7 @@ export function urlMode(
     name: 'url',
     targetWord,
     translateCountKey: 'translate',
+    freshTranslationAccess: 0, // translation_cache inserts fresh at 0 (per row)
     loadFirstTime: load,
     loadSubsequentTime: load,
     async assertTranslationCached(admin, actors) {
@@ -523,9 +545,18 @@ export function urlMode(
 const BIBLE_BOOK = 'Genesis';
 const BIBLE_CHAPTER = 1;
 const BIBLE_REFERENCE = `${BIBLE_BOOK}.${BIBLE_CHAPTER}`;
-// First word of Genesis 1:1 (vocalised). NOTE: live-validate this renders/clicks
-// as written before relying on bible mode in CI — see the spec's skip guard.
+// First word of Genesis 1:1 (vocalised), NFC — used for messages and (as a
+// fallback) cache-key seeding only.
 const BIBLE_TARGET_WORD = 'בְּרֵאשִׁית'.normalize('NFC');
+// ...and the matcher actually used to FIND it on screen. The app renders Sefaria's
+// Hebrew WITHOUT NFC-normalizing, so the on-screen word carries its niqqud in
+// Sefaria's raw combining-mark ORDER (dagesh U+05BC before sheva U+05B0, shin-dot
+// before hiriq) — byte-different from the NFC literal above though visually
+// identical, and getByText is byte-exact. This consonant-skeleton pattern (ב-ר-א-ש-י-ת
+// = "bereshit") tolerates ANY interspersed points/marks (U+0591–U+05C7) between the
+// letters, so it matches regardless of mark order, vocalisation, or Sefaria version.
+const BIBLE_TARGET_PATTERN =
+  /ב[֑-ׇ]*ר[֑-ׇ]*א[֑-ׇ]*ש[֑-ׇ]*י[֑-ׇ]*ת/;
 
 /** bible mode — the translation is served from sefaria_cache (a DIFFERENT cache
  *  and a DIFFERENT endpoint than paste/url), proving the mode abstraction really
@@ -540,12 +571,19 @@ export function bibleMode(): RoundtripModeWithReuse {
     await page.locator('select').first().selectOption(BIBLE_BOOK);
     await page.getByPlaceholder('Chapter').fill(String(BIBLE_CHAPTER));
     await page.getByRole('button', { name: 'Load', exact: true }).click();
-    await expect(page.getByText(BIBLE_TARGET_WORD).first()).toBeVisible({ timeout: 30000 });
+    // Wait for the CLICKABLE verse word, not just any match: the nav label
+    // "בראשית 1 / Genesis 1" also matches the (points-optional) skeleton pattern,
+    // so match the cursor-pointer word span to prove the verse itself rendered.
+    await expect(
+      page.locator('span.cursor-pointer').filter({ hasText: BIBLE_TARGET_PATTERN }).first(),
+    ).toBeVisible({ timeout: 30000 });
   }
   return {
     name: 'bible',
     targetWord: BIBLE_TARGET_WORD,
+    targetWordPattern: BIBLE_TARGET_PATTERN, // match raw Sefaria mark order, not NFC
     translateCountKey: 'sefariaFetch',
+    freshTranslationAccess: 1, // sefaria_cache inserts fresh at access_count = 1
     loadFirstTime: load,
     loadSubsequentTime: load,
     async assertTranslationCached(admin) {
@@ -595,6 +633,7 @@ export function generationMode(): RoundtripMode {
     name: 'generation',
     targetWord: '', // nothing stable to click — generation is non-deterministic
     translateCountKey: 'translate',
+    freshTranslationAccess: 0, // caches nothing; never round-tripped
     loadFirstTime: load,
     // no loadSubsequentTime — cannot be round-tripped (see note above)
     async assertTranslationCached() {
@@ -656,10 +695,13 @@ export async function obtainHebrewFirstTime(
   await settleObtain(actor, mode);
   // PRESENT after the first call.
   await mode.assertTranslationCached(admin, [actor]);
-  // FRESH-FILL VALUE: a brand-new MISS inserts access_count = 0 (no hit yet). Exact,
-  // polled (the write may land slightly after render). Reliable for paste; best-
-  // effort for url (multiple rows / timing).
-  await expect.poll(() => mode.translationAccessSum(admin, [actor]), { timeout: 15000 }).toBe(0);
+  // FRESH-FILL VALUE: a brand-new MISS inserts at the mode's fresh access_count (0 for
+  // translation_cache / paste+url, 1 for sefaria_cache / bible — see
+  // freshTranslationAccess). Exact, polled (the write may land slightly after render).
+  // Reliable for paste/bible (one row); best-effort for url (multiple rows / timing).
+  await expect
+    .poll(() => mode.translationAccessSum(admin, [actor]), { timeout: 15000 })
+    .toBe(mode.freshTranslationAccess);
   // How many rows this run occupies — the exact per-reuse access-sum delta.
   const rowCount = await mode.translationRowCount(admin, [actor]);
   return { translation, rowCount };
@@ -706,9 +748,32 @@ export async function obtainHebrewSubsequentTime(
     .toBe(accessBefore + rowCount);
 }
 
+/** Locate the CLICKABLE target word on screen. Uses the mode's mark-order-tolerant
+ *  pattern when set (bible — see targetWordPattern), else the literal targetWord.
+ *
+ *  The pattern branch scopes to a CLICKABLE word span (`span.cursor-pointer`).
+ *  SyncedTextDisplay renders each word as its own `<span onClick>` with the
+ *  `cursor-pointer` class; decorative text is not. Two non-clickable things would
+ *  otherwise be picked by `.first()` ahead of the verse word and swallow the click
+ *  (so no popup ever opens):
+ *    • the enclosing `<p>` — a bare regex getByText matches it too (its text
+ *      contains the word), and it has no per-word onClick;
+ *    • the Bible nav label "<hebrewName> <chapter> / <name> <chapter>", whose
+ *      hebrewName for Genesis is בראשית — the UNVOCALISED consonant skeleton
+ *      ב-ר-א-ש-י-ת, which the (points-optional) pattern matches, and which sits
+ *      ABOVE the verses in the DOM. It is a plain <span>, not cursor-pointer.
+ *  Constraining to `span.cursor-pointer` excludes both and resolves only to the
+ *  clickable verse word. (The literal-string branch doesn't need this — getByText
+ *  (string) returns the smallest matching element, i.e. the word span.) */
+function targetWordLocator(actor: Actor, mode: RoundtripMode) {
+  return mode.targetWordPattern
+    ? actor.page.locator('span.cursor-pointer').filter({ hasText: mode.targetWordPattern }).first()
+    : actor.page.getByText(mode.targetWord).first();
+}
+
 /** Click the target word and wait for the definition popup (actor-agnostic). */
 async function clickWord(actor: Actor, mode: RoundtripMode): Promise<void> {
-  await actor.page.getByText(mode.targetWord).first().click();
+  await targetWordLocator(actor, mode).click();
   await expect(actor.page.getByTestId('word-definition-popup')).toBeVisible({ timeout: 30000 });
 }
 
