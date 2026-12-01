@@ -542,68 +542,98 @@ export function urlMode(
 // call — the "sefaria shortcut". A guest reuse still works because sefaria-fetch
 // checks sefaria_cache SERVER-SIDE and bumps access_count (it always has — unlike
 // translate/define, which only got the server-side check in #327/#328).
-const BIBLE_BOOK = 'Genesis';
-const BIBLE_CHAPTER = 1;
-const BIBLE_REFERENCE = `${BIBLE_BOOK}.${BIBLE_CHAPTER}`;
-// First word of Genesis 1:1 (vocalised), NFC — used for messages and (as a
-// fallback) cache-key seeding only.
-const BIBLE_TARGET_WORD = 'בְּרֵאשִׁית'.normalize('NFC');
-// ...and the matcher actually used to FIND it on screen. The app renders Sefaria's
-// Hebrew WITHOUT NFC-normalizing, so the on-screen word carries its niqqud in
-// Sefaria's raw combining-mark ORDER (dagesh U+05BC before sheva U+05B0, shin-dot
-// before hiriq) — byte-different from the NFC literal above though visually
-// identical, and getByText is byte-exact. This consonant-skeleton pattern (ב-ר-א-ש-י-ת
-// = "bereshit") tolerates ANY interspersed points/marks (U+0591–U+05C7) between the
-// letters, so it matches regardless of mark order, vocalisation, or Sefaria version.
-const BIBLE_TARGET_PATTERN =
-  /ב[֑-ׇ]*ר[֑-ׇ]*א[֑-ׇ]*ש[֑-ׇ]*י[֑-ׇ]*ת/;
+// A Bible passage for bible mode. The matcher (targetWordPattern) is a consonant
+// skeleton, NOT a literal: the app renders Sefaria's Hebrew WITHOUT NFC-normalizing,
+// so the on-screen word carries its niqqud in Sefaria's raw combining-mark ORDER
+// (e.g. dagesh U+05BC before sheva U+05B0) — byte-different from an NFC literal
+// though visually identical, and getByText is byte-exact. A skeleton that tolerates
+// ANY interspersed points/marks (U+0591–U+05C7) between the letters matches
+// regardless of mark order, vocalisation, or Sefaria version. targetWord stays the
+// NFC literal, used only for messages and (as a fallback) cache-key seeding.
+interface BiblePassage {
+  book: string;
+  chapter: number;
+  targetWord: string;
+  targetWordPattern: RegExp;
+}
+
+// Genesis 1 — the PATHOLOGICAL case, kept on purpose. The book's Hebrew name IS
+// its first word (בראשית), so the nav label "בראשית 1 / Genesis 1" collides with
+// the target word's skeleton — which is exactly why the click locator must be
+// scoped to clickable word spans (see targetWordLocator). Genesis 1:1 also carries
+// the enlarged-letter <big> drop-cap, exercising stripHtml harder than a plain verse.
+const GENESIS_1: BiblePassage = {
+  book: 'Genesis',
+  chapter: 1,
+  targetWord: 'בְּרֵאשִׁית'.normalize('NFC'),
+  targetWordPattern: /ב[֑-ׇ]*ר[֑-ׇ]*א[֑-ׇ]*ש[֑-ׇ]*י[֑-ׇ]*ת/,
+};
+
+// II Chronicles 36 — the last chapter of the Tanach: the ORDINARY (non-colliding)
+// counterpart to Genesis 1, and distinct in two ways no Genesis chapter is. Its
+// reference has a SPACE in the book name ("II Chronicles.36" → %20), exercising
+// reference encoding end-to-end; and it is the far END of the corpus. Its book name
+// (דברי הימים ב) does not match its first word's skeleton, so there is no nav-label
+// collision. targetWord = וַיִּקְחוּ, the first word of II Chronicles 36:1.
+const II_CHRONICLES_36: BiblePassage = {
+  book: 'II Chronicles',
+  chapter: 36,
+  targetWord: 'וַיִּקְחוּ'.normalize('NFC'),
+  targetWordPattern: /ו[֑-ׇ]*י[֑-ׇ]*ק[֑-ׇ]*ח[֑-ׇ]*ו/,
+};
 
 /** bible mode — the translation is served from sefaria_cache (a DIFFERENT cache
  *  and a DIFFERENT endpoint than paste/url), proving the mode abstraction really
- *  does decouple the orchestrator from the cache. Skip-guarded in the specs (the
- *  exact Bible render/click + Sefaria determinism need a live validation run). */
-export function bibleMode(): RoundtripModeWithReuse {
+ *  does decouple the orchestrator from the cache. Parameterized by passage so one
+ *  implementation covers several chapters (the spec registers one mode per passage). */
+export function bibleMode(passage: BiblePassage = GENESIS_1): RoundtripModeWithReuse {
+  const { book, chapter, targetWord, targetWordPattern } = passage;
+  const reference = `${book}.${chapter}`;
   async function load(actor: Actor) {
     const { page } = actor;
     await page.goto('/');
     await navButton(page, 'Translate').click();
     await page.getByRole('button', { name: /Load from Bible/ }).click();
-    await page.locator('select').first().selectOption(BIBLE_BOOK);
-    await page.getByPlaceholder('Chapter').fill(String(BIBLE_CHAPTER));
+    await page.locator('select').first().selectOption(book);
+    await page.getByPlaceholder('Chapter').fill(String(chapter));
     await page.getByRole('button', { name: 'Load', exact: true }).click();
     // Wait for the CLICKABLE verse word, not just any match: the nav label
-    // "בראשית 1 / Genesis 1" also matches the (points-optional) skeleton pattern,
-    // so match the cursor-pointer word span to prove the verse itself rendered.
+    // (e.g. "בראשית 1 / Genesis 1") can also match the points-optional skeleton
+    // pattern, so match the cursor-pointer word span to prove the verse rendered.
     await expect(
-      page.locator('span.cursor-pointer').filter({ hasText: BIBLE_TARGET_PATTERN }).first(),
+      page.locator('span.cursor-pointer').filter({ hasText: targetWordPattern }).first(),
     ).toBeVisible({ timeout: 30000 });
   }
   return {
-    name: 'bible',
-    targetWord: BIBLE_TARGET_WORD,
-    targetWordPattern: BIBLE_TARGET_PATTERN, // match raw Sefaria mark order, not NFC
+    name: `bible ${book} ${chapter}`,
+    targetWord,
+    targetWordPattern, // match raw Sefaria mark order, not NFC
     translateCountKey: 'sefariaFetch',
     freshTranslationAccess: 1, // sefaria_cache inserts fresh at access_count = 1
     loadFirstTime: load,
     loadSubsequentTime: load,
     async assertTranslationCached(admin) {
-      await expect.poll(() => sefariaRowPresent(admin, BIBLE_REFERENCE), { timeout: 15000 }).toBe(true);
+      await expect.poll(() => sefariaRowPresent(admin, reference), { timeout: 15000 }).toBe(true);
     },
     translationAccessSum(admin) {
-      return sefariaAccessSum(admin, BIBLE_REFERENCE);
+      return sefariaAccessSum(admin, reference);
     },
     async translationRowCount(admin) {
       // The bible shortcut uses ONE sefaria_cache row; each hit bumps it by +1.
-      return (await sefariaRowPresent(admin, BIBLE_REFERENCE)) ? 1 : 0;
+      return (await sefariaRowPresent(admin, reference)) ? 1 : 0;
     },
     async cleanupTranslation(admin) {
-      await deleteCacheRows(admin, { reference: BIBLE_REFERENCE });
+      await deleteCacheRows(admin, { reference });
     },
     async assertTranslationCleared(admin) {
-      expect(await sefariaRowPresent(admin, BIBLE_REFERENCE)).toBe(false);
+      expect(await sefariaRowPresent(admin, reference)).toBe(false);
     },
   };
 }
+
+/** Mode builders for the spec's MODES list — one per Bible passage under test. */
+export const bibleGenesis1 = (): RoundtripModeWithReuse => bibleMode(GENESIS_1);
+export const bibleIIChronicles36 = (): RoundtripModeWithReuse => bibleMode(II_CHRONICLES_36);
 
 // --- generation mode (obtain-first ONLY; cannot be round-tripped) ----------
 
