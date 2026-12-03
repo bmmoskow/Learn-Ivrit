@@ -813,6 +813,40 @@ describe("useTranslationPanel", () => {
       expect(result.current.loadingBible).toBe(false);
     });
 
+    it("rejects an out-of-range chapter without fetching", async () => {
+      const { result } = renderHook(() => useTranslationPanel(), { wrapper });
+
+      act(() => {
+        result.current.setSelectedBook("Genesis"); // 50 chapters
+        result.current.setSelectedChapter(999);
+      });
+
+      await act(async () => {
+        await result.current.loadFromBible();
+      });
+
+      expect(result.current.error).toContain("1 and 50");
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(result.current.bibleLoaded).toBe(false);
+    });
+
+    it("rejects a fractional chapter without fetching (would be a verse ref)", async () => {
+      const { result } = renderHook(() => useTranslationPanel(), { wrapper });
+
+      act(() => {
+        result.current.setSelectedBook("Genesis");
+        result.current.setSelectedChapter(1.5);
+      });
+
+      await act(async () => {
+        await result.current.loadFromBible();
+      });
+
+      expect(result.current.error).toContain("whole chapter number");
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(result.current.bibleLoaded).toBe(false);
+    });
+
     it("sets loading state during fetch", async () => {
       let resolvePromise: (value: Response) => void;
       mockFetch.mockImplementation(
