@@ -157,6 +157,36 @@ export const canNavigateNext = (
 };
 
 /**
+ * Validate a chapter selection before it is turned into a Sefaria reference.
+ *
+ * The chapter is sent as `Book.Chapter`, and Sefaria uses `.` as the separator
+ * between book / chapter / verse — so a NON-integer chapter (e.g. 1.5) silently
+ * becomes a verse reference (`Genesis.1.5` → Genesis 1:5), and an OUT-OF-RANGE
+ * chapter (e.g. 999) points at a passage that doesn't exist. Neither is a valid
+ * "load this chapter" request, and both break the chapter-at-a-time Prev/Next
+ * model (which does integer ±1 arithmetic). Reject them here with a clear
+ * message instead of issuing the request. The `<input type="number">` already
+ * blocks non-numeric text, so this guards the numeric edges it lets through.
+ */
+export const validateChapter = (
+  book: string,
+  chapter: number,
+  bibleBooks: { name: string; chapters: number }[],
+): { ok: true } | { ok: false; message: string } => {
+  const bookMeta = bibleBooks.find((b) => b.name === book);
+  if (!bookMeta) return { ok: false, message: "Please select a book." };
+
+  if (!Number.isInteger(chapter) || chapter < 1 || chapter > bookMeta.chapters) {
+    return {
+      ok: false,
+      message: `Please enter a whole chapter number between 1 and ${bookMeta.chapters}.`,
+    };
+  }
+
+  return { ok: true };
+};
+
+/**
  * Split text into chunks for parallel translation.
  * Splits at paragraph boundaries first; if a paragraph exceeds maxChars,
  * falls back to sentence-level splitting within that paragraph.

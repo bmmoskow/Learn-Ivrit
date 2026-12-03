@@ -16,6 +16,7 @@ import {
   formatBibleVerses,
   canNavigatePrev as utilCanNavigatePrev,
   canNavigateNext as utilCanNavigateNext,
+  validateChapter,
   detectLanguage,
   SyncedParagraph,
   TranslationDirection,
@@ -320,6 +321,12 @@ export function useTranslationPanel(): UseTranslationPanelReturn {
     const chapterToLoad = chapter || selectedChapter;
 
     if (!bookToLoad || !chapterToLoad) return;
+
+    const chapterCheck = validateChapter(bookToLoad, chapterToLoad, BIBLE_BOOKS);
+    if (!chapterCheck.ok) {
+      setError(chapterCheck.message);
+      return;
+    }
 
     setLoadingBible(true);
     setError("");

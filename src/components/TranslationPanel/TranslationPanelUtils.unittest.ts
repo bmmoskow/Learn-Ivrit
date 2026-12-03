@@ -9,6 +9,7 @@ import {
   formatBibleVerses,
   canNavigatePrev,
   canNavigateNext,
+  validateChapter,
   detectLanguage,
   isHebrewText,
   splitIntoChunks,
@@ -310,6 +311,47 @@ describe("translationPanelUtils", () => {
 
     it("returns false for unknown book", () => {
       expect(canNavigateNext({ book: "Unknown", chapter: 1 }, mockBooks)).toBe(false);
+    });
+  });
+
+  describe("validateChapter", () => {
+    const mockBooks = [
+      { name: "Genesis", chapters: 50 },
+      { name: "Exodus", chapters: 40 },
+    ];
+
+    it("accepts an in-range integer chapter", () => {
+      expect(validateChapter("Genesis", 3, mockBooks)).toEqual({ ok: true });
+    });
+
+    it("accepts the boundary chapters (1 and the last)", () => {
+      expect(validateChapter("Genesis", 1, mockBooks)).toEqual({ ok: true });
+      expect(validateChapter("Genesis", 50, mockBooks)).toEqual({ ok: true });
+    });
+
+    it("rejects a chapter past the end of the book", () => {
+      const result = validateChapter("Genesis", 999, mockBooks);
+      expect(result.ok).toBe(false);
+      expect(result).toMatchObject({ message: expect.stringContaining("1 and 50") });
+    });
+
+    it("rejects a non-integer (fractional) chapter — would become a verse ref", () => {
+      expect(validateChapter("Genesis", 1.5, mockBooks).ok).toBe(false);
+    });
+
+    it("rejects zero and negative chapters", () => {
+      expect(validateChapter("Genesis", 0, mockBooks).ok).toBe(false);
+      expect(validateChapter("Genesis", -1, mockBooks).ok).toBe(false);
+    });
+
+    it("uses the selected book's own chapter count in the range", () => {
+      expect(validateChapter("Exodus", 40, mockBooks)).toEqual({ ok: true });
+      const result = validateChapter("Exodus", 41, mockBooks);
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining("1 and 40") });
+    });
+
+    it("rejects an unknown book", () => {
+      expect(validateChapter("Unknown", 1, mockBooks).ok).toBe(false);
     });
   });
 
