@@ -59,8 +59,15 @@ test.beforeEach(async ({ page }) => {
 async function loadGenesisChapter(page: Page, chapter: number) {
   await navButton(page, 'Translate').click();
   await page.getByRole('button', { name: /Load from Bible/ }).click();
-  await page.locator('select').first().selectOption('Genesis');
-  await page.getByPlaceholder('Chapter').fill(String(chapter));
+  // Book combobox: open, type to filter, pick Genesis.
+  await page.getByRole('combobox', { name: 'Select book' }).click();
+  await page.getByPlaceholder('Search books…').fill('Genesis');
+  await page.getByRole('option', { name: /Genesis/ }).click();
+  // Chapter combobox: open, type the number, pick the exact chapter. The prefix
+  // filter means typing "50" narrows to the single "50" option.
+  await page.getByRole('combobox', { name: 'Select chapter' }).click();
+  await page.getByPlaceholder('Search chapter…').fill(String(chapter));
+  await page.getByRole('option', { name: String(chapter), exact: true }).click();
   await page.getByRole('button', { name: 'Load', exact: true }).click();
 }
 

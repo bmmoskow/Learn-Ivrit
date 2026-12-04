@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BibleInput } from "./BibleInput";
 
@@ -14,59 +14,79 @@ const createDefaultProps = () => ({
 });
 
 describe("BibleInput", () => {
-  it("renders book select dropdown", () => {
+  it("renders the book combobox trigger", () => {
     render(<BibleInput {...createDefaultProps()} />);
-    const select = document.querySelector("select") as HTMLSelectElement;
-    expect(select).toBeInTheDocument();
-    expect(select.value).toBe("");
+    const bookTrigger = screen.getByRole("combobox", { name: "Select book" });
+    expect(bookTrigger).toBeInTheDocument();
+    // Empty state shows the search placeholder on the trigger.
+    expect(bookTrigger).toHaveTextContent("Search books");
   });
 
-  it("does not show chapter input when no book selected", () => {
+  it("disables the chapter combobox until a book is selected", () => {
     render(<BibleInput {...createDefaultProps()} />);
-    const numberInput = document.querySelector("input[type='number']");
-    expect(numberInput).not.toBeInTheDocument();
+    const chapterTrigger = screen.getByRole("combobox", { name: "Select chapter" });
+    expect(chapterTrigger).toBeDisabled();
+    expect(chapterTrigger).toHaveTextContent("Select a book first");
   });
 
-  it("shows chapter input when a book is selected", () => {
+  it("enables the chapter combobox once a book is selected", () => {
+    render(<BibleInput {...createDefaultProps()} selectedBook="Genesis" selectedChapter={3} />);
+    const chapterTrigger = screen.getByRole("combobox", { name: "Select chapter" });
+    expect(chapterTrigger).toBeEnabled();
+    // Shows the current chapter.
+    expect(chapterTrigger).toHaveTextContent("3");
+  });
+
+  it("shows the selected book in the book trigger", () => {
     render(<BibleInput {...createDefaultProps()} selectedBook="Genesis" />);
-    const numberInput = document.querySelector("input[type='number']");
-    expect(numberInput).toBeInTheDocument();
-  });
-
-  it("calls setSelectedBook when book changes", async () => {
-    const user = userEvent.setup();
-    const props = createDefaultProps();
-    render(<BibleInput {...props} />);
-    const select = document.querySelector("select") as HTMLSelectElement;
-    await user.selectOptions(select, "Genesis");
-    expect(props.setSelectedBook).toHaveBeenCalledWith("Genesis");
+    const bookTrigger = screen.getByRole("combobox", { name: "Select book" });
+    expect(bookTrigger).toHaveTextContent("Genesis");
   });
 
   it("calls loadFromBible when Load button clicked", async () => {
     const user = userEvent.setup();
     const props = { ...createDefaultProps(), selectedBook: "Genesis", selectedChapter: 1 };
     render(<BibleInput {...props} />);
-    const loadBtn = Array.from(document.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.includes("Load")
-    ) as HTMLElement;
-    await user.click(loadBtn);
+    await user.click(screen.getByRole("button", { name: /Load/ }));
     expect(props.loadFromBible).toHaveBeenCalled();
+  });
+
+  it("disables Load when no book is selected", () => {
+    render(<BibleInput {...createDefaultProps()} />);
+    expect(screen.getByRole("button", { name: /Load/ })).toBeDisabled();
   });
 
   it("shows spinner when loading", () => {
     render(<BibleInput {...createDefaultProps()} selectedBook="Genesis" loadingBible={true} />);
-    const spinner = document.querySelector(".animate-spin");
-    expect(spinner).toBeInTheDocument();
+    expect(document.querySelector(".animate-spin")).toBeInTheDocument();
+  });
+
+  it("renders the error message when error prop is set", () => {
+    render(<BibleInput {...createDefaultProps()} error="Failed to load passage" />);
+    expect(screen.getByText("Failed to load passage")).toBeInTheDocument();
+  });
+
+  it("does not render an error box when error is absent", () => {
+    render(<BibleInput {...createDefaultProps()} />);
+    expect(screen.queryByText(/Failed to load/)).not.toBeInTheDocument();
   });
 
   it("calls setShowBibleInput(false) when Cancel clicked", async () => {
     const user = userEvent.setup();
     const props = createDefaultProps();
     render(<BibleInput {...props} />);
-    const cancelBtn = Array.from(document.querySelectorAll("button")).find(
-      (btn) => btn.textContent === "Cancel"
-    ) as HTMLElement;
-    await user.click(cancelBtn);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(props.setShowBibleInput).toHaveBeenCalledWith(false);
+  });
+
+  it("calls setSelectedBook when a book option is picked", async () => {
+    const user = userEvent.setup();
+    const props = createDefaultProps();
+    render(<BibleInput {...props} />);
+    await user.click(screen.getByRole("combobox", { name: "Select book" }));
+    // cmdk renders all books as options once the popover opens; pick Genesis.
+    const option = await screen.findByRole("option", { name: /Genesis/ });
+    await user.click(option);
+    expect(props.setSelectedBook).toHaveBeenCalledWith("Genesis");
   });
 });
