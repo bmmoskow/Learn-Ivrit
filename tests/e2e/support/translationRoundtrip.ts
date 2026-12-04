@@ -594,8 +594,15 @@ export function bibleMode(passage: BiblePassage = GENESIS_1): RoundtripModeWithR
     await page.goto('/');
     await navButton(page, 'Translate').click();
     await page.getByRole('button', { name: /Load from Bible/ }).click();
-    await page.locator('select').first().selectOption(book);
-    await page.getByPlaceholder('Chapter').fill(String(chapter));
+    // Book + chapter are now filterable comboboxes (type-to-search), not a
+    // <select>/<input>. Open each, type to filter, pick the exact option. For
+    // the chapter, the prefix filter narrows typing "<chapter>" to that option.
+    await page.getByRole('combobox', { name: 'Select book' }).click();
+    await page.getByPlaceholder('Search books…').fill(book);
+    await page.getByRole('option', { name: new RegExp(book) }).first().click();
+    await page.getByRole('combobox', { name: 'Select chapter' }).click();
+    await page.getByPlaceholder('Search chapter…').fill(String(chapter));
+    await page.getByRole('option', { name: String(chapter), exact: true }).click();
     await page.getByRole('button', { name: 'Load', exact: true }).click();
     // Wait for the CLICKABLE verse word, not just any match: the nav label
     // (e.g. "בראשית 1 / Genesis 1") can also match the points-optional skeleton
