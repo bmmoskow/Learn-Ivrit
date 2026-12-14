@@ -43,10 +43,22 @@ export function BibleInput({
       })
     : [];
 
-  // Prefix filter: a chapter matches only when its number-string STARTS WITH what
-  // was typed. Typing "1" → 1, 10-19, 100-150 (not 21/31); "13" → 13, 130-139.
-  const chapterFilter = (value: string, search: string) =>
-    value.startsWith(search) ? 1 : 0;
+  // Prefix filter: an option matches only when the typed text is a prefix
+  // starting at the FRONT OF A WORD (case-insensitive) — a real front-anchored
+  // prefix, not cmdk's default fuzzy subsequence. So for books "p" → Psalms +
+  // Proverbs, "ps" → Psalms only, and "sl" (letters out of order) → nothing.
+  // Anchoring at each word boundary (not just the string start) keeps numbered
+  // and Hebrew names findable ("sam" → I/II Samuel) and lets a full multi-word
+  // name like "Song of Songs" match too. Chapters are a single token, so "1" →
+  // 1, 10-19, 100-150 (not 21/31).
+  const prefixFilter = (value: string, search: string) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return 1;
+    const name = value.toLowerCase();
+    const anchors = [0];
+    for (const m of name.matchAll(/\s+/g)) anchors.push((m.index ?? 0) + m[0].length);
+    return anchors.some((i) => name.startsWith(q, i)) ? 1 : 0;
+  };
 
   return (
     <div className="h-full flex flex-col items-center justify-center space-y-4">
@@ -61,6 +73,7 @@ export function BibleInput({
             emptyText="No match"
             ariaLabel="Select book"
             onSelect={(book) => setSelectedBook(book)}
+            filter={prefixFilter}
           />
           <div className="flex gap-2">
             <div className="flex-1">
@@ -75,7 +88,7 @@ export function BibleInput({
                 ariaLabel="Select chapter"
                 disabled={!selectedBook}
                 onSelect={(n) => setSelectedChapter(Number(n))}
-                filter={chapterFilter}
+                filter={prefixFilter}
               />
             </div>
             <button

@@ -89,4 +89,44 @@ describe("BibleInput", () => {
     await user.click(option);
     expect(props.setSelectedBook).toHaveBeenCalledWith("Genesis");
   });
+
+  describe("book prefix filtering", () => {
+    const openBookSearch = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole("combobox", { name: "Select book" }));
+      return screen.findByPlaceholderText(/Search books/);
+    };
+
+    it("front-anchored prefix: typing 'P' shows Psalms and Proverbs, not Genesis", async () => {
+      const user = userEvent.setup();
+      render(<BibleInput {...createDefaultProps()} />);
+      await user.type(await openBookSearch(user), "P");
+      expect(await screen.findByRole("option", { name: /Psalms/ })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /Proverbs/ })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /Genesis/ })).not.toBeInTheDocument();
+    });
+
+    it("narrows with more letters: typing 'ps' shows Psalms only", async () => {
+      const user = userEvent.setup();
+      render(<BibleInput {...createDefaultProps()} />);
+      await user.type(await openBookSearch(user), "ps");
+      expect(await screen.findByRole("option", { name: /Psalms/ })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /Proverbs/ })).not.toBeInTheDocument();
+    });
+
+    it("out-of-order letters match nothing: 'sl' does not surface Psalms", async () => {
+      const user = userEvent.setup();
+      render(<BibleInput {...createDefaultProps()} />);
+      await user.type(await openBookSearch(user), "sl");
+      expect(screen.queryByRole("option", { name: /Psalms/ })).not.toBeInTheDocument();
+      expect(await screen.findByText("No match")).toBeInTheDocument();
+    });
+
+    it("numbered books match on their name token: 'sam' shows I and II Samuel", async () => {
+      const user = userEvent.setup();
+      render(<BibleInput {...createDefaultProps()} />);
+      await user.type(await openBookSearch(user), "sam");
+      expect(await screen.findByRole("option", { name: /\(I Samuel\)/ })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /\(II Samuel\)/ })).toBeInTheDocument();
+    });
+  });
 });
