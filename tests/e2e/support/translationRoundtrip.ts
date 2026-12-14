@@ -450,7 +450,7 @@ export const FIXTURE_TARGET_WORD = 'פְּרָחִים'.normalize('NFC');
 export async function probeFixture(
   fixtureUrl = FIXTURE_URL,
 ): Promise<{ reachable: boolean; skipReason: string; paragraphs: string[] }> {
-  let html = '';
+  let html: string;
   try {
     const res = await fetch(fixtureUrl);
     if (!res.ok) {

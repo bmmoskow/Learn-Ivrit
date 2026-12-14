@@ -602,7 +602,7 @@ export function _detectPaywall(
 export function _detectSpaShell(html: string): "spa" | "sparse" | null {
   // Compute the visible text with a real HTML parser: parse, drop <script>/<style>
   // elements, then read textContent. Avoids the regex tag-stripping CodeQL flags.
-  let visibleText = "";
+  let visibleText: string;
   try {
     const { document } = parseHTML(html);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -643,7 +643,7 @@ const _NOISE_DIV_CLASS_KEYWORDS = [
 const _NOISE_INLINE_CLASS_KEYWORDS = ["caption", "credit", "photo", "image"];
 
 export function _extractTextFromHtml(html: string): string {
-  let container: unknown = null;
+  let container: unknown;
   try {
     const { document } = parseHTML(html);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
