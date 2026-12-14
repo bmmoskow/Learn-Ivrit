@@ -54,7 +54,7 @@ let expectedRef = '';
 // falls back to row-only and leaves the uniquely-named users. Kept OUT of
 // `define`/import.meta.env so it never leaks into a client bundle — passed only
 // via test env (process.env) below.
-let TEST_SERVICE_ROLE = '';
+let TEST_SERVICE_ROLE: string;
 
 if (isCI) {
   TEST_URL = (process.env.VITE_SUPABASE_URL ?? '').trim();
