@@ -50,6 +50,18 @@ if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
 
+// Polyfill ResizeObserver, which cmdk (Command/Combobox) instantiates on mount.
+// jsdom doesn't implement it, so a no-op class is enough to let it render.
+if (!("ResizeObserver" in globalThis)) {
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  (globalThis as unknown as { ResizeObserver: typeof ResizeObserverStub }).ResizeObserver =
+    ResizeObserverStub;
+}
+
 // Mock Supabase client
 vi.mock("../../supabase/client", () => ({
   supabase: {
