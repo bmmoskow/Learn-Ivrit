@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, CACHE_CONFIG, getSefariaUrl } from "./config.ts";
+import { corsHeaders, CACHE_CONFIG, getSefariaUrl, isEmptySefariaPassage } from "./config.ts";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -123,6 +123,33 @@ Deno.serve(async (req: Request) => {
     }
 
     const data = await sefariaResponse.json();
+
+    // Sefaria answers some bad refs (e.g. a chapter past the end of a book) with
+    // HTTP 200 and an { error } body and no verses. Treat that as a failure so
+    // the client surfaces it, and DON'T cache it — caching an error body would
+    // poison the shared sefaria_cache for every later reader.
+    if (isEmptySefariaPassage(data)) {
+      const detail = typeof (data as { error?: unknown })?.error === "string"
+        ? (data as { error: string }).error
+        : "no Hebrew text returned";
+      console.error(`Sefaria returned no passage for ${normalizedRef}: ${detail}`);
+
+      return new Response(
+        JSON.stringify({
+          error: `No passage found for ${normalizedRef}`,
+          reference: normalizedRef,
+          details: detail,
+        }),
+        {
+          status: 404,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+    }
+
     console.log(`Successfully fetched ${normalizedRef}`);
 
     const { error: insertError } = await supabase
