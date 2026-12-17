@@ -155,6 +155,7 @@ export function TranslationPanelUI({
                 setSelectedChapter={setSelectedChapter}
                 setShowBibleInput={setShowBibleInput}
                 loadFromBible={loadFromBible}
+                error={error}
               />
             ) : (
               <UrlInput
