@@ -124,27 +124,49 @@ Deno.serve(async (req: Request) => {
 
     const data = await sefariaResponse.json();
 
-    // Sefaria answers some bad refs (e.g. a chapter past the end of a book) with
-    // HTTP 200 and an { error } body and no verses. Treat that as a failure so
-    // the client surfaces it, and DON'T cache it — caching an error body would
-    // poison the shared sefaria_cache for every later reader.
+    // Sefaria answers some bad refs with HTTP 200 and no verses instead of a
+    // non-2xx status. Treat that as a failure so the client surfaces it, and
+    // DON'T cache it — caching an empty/error body would poison the shared
+    // sefaria_cache for every later reader. Two distinct cases, two statuses:
     //
-    // Status 502 Bad Gateway: this function is a gateway to Sefaria, and a 200
-    // carrying an error/empty body is a malformed upstream response, not a fault
-    // of our caller. 502 (not 500 — our function worked) signals "upstream gave
-    // us something unusable," which is accurate whether the ref is out of range
-    // or Sefaria flaked on a valid one.
+    //  - Sefaria returns an explicit { error } (e.g. "Genesis ends at Chapter
+    //    50.") → the reference genuinely doesn't exist → 404 Not Found. The
+    //    comboboxes keep the UI from ever producing this; it only arises from a
+    //    malformed or non-UI request.
+    //  - 200 with no error but empty/missing `he` → an anomalous or transient
+    //    upstream response for an otherwise valid ref. This function is a
+    //    gateway to Sefaria, so that's a 502 Bad Gateway (not 500 — our
+    //    function worked; it caught the bad body).
     if (isEmptySefariaPassage(data)) {
-      const detail = typeof (data as { error?: unknown })?.error === "string"
-        ? (data as { error: string }).error
-        : "no Hebrew text returned";
-      console.error(`Sefaria returned no usable passage for ${normalizedRef}: ${detail}`);
+      const sefariaError =
+        typeof (data as { error?: unknown })?.error === "string"
+          ? (data as { error: string }).error
+          : null;
 
+      if (sefariaError) {
+        console.error(`Sefaria has no such passage ${normalizedRef}: ${sefariaError}`);
+        return new Response(
+          JSON.stringify({
+            error: `No passage found for ${normalizedRef}`,
+            reference: normalizedRef,
+            details: sefariaError,
+          }),
+          {
+            status: 404,
+            headers: {
+              ...corsHeaders,
+              "Content-Type": "application/json",
+            },
+          }
+        );
+      }
+
+      console.error(`Sefaria returned an empty passage for ${normalizedRef} (200, no Hebrew text)`);
       return new Response(
         JSON.stringify({
           error: `Sefaria returned no usable passage for ${normalizedRef}`,
           reference: normalizedRef,
-          details: detail,
+          details: "no Hebrew text returned",
         }),
         {
           status: 502,
