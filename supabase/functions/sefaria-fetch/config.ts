@@ -46,3 +46,26 @@ function hasHebrewText(he: unknown): boolean {
   if (Array.isArray(he)) return he.some(hasHebrewText);
   return false;
 }
+
+/**
+ * For a response already judged empty by isEmptySefariaPassage, decide the HTTP
+ * status to return and the upstream detail to pass through:
+ *
+ *  - An explicit `{ error }` means Sefaria says the reference doesn't exist
+ *    (e.g. an out-of-range chapter) → 404 Not Found. (Unreachable from the UI,
+ *    whose comboboxes only offer valid chapters — it signals a malformed or
+ *    non-UI request.)
+ *  - A 200 with no error but empty/missing `he` is an anomalous/transient
+ *    upstream response for an otherwise valid ref → 502 Bad Gateway (this
+ *    function is a gateway to Sefaria; our own code worked).
+ */
+export function emptyPassageStatus(data: unknown): { status: 404 | 502; detail: string } {
+  const sefariaError =
+    data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+      ? (data as { error: string }).error
+      : null;
+
+  return sefariaError
+    ? { status: 404, detail: sefariaError }
+    : { status: 502, detail: "no Hebrew text returned" };
+}

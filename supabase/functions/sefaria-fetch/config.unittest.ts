@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isEmptySefariaPassage, getSefariaUrl } from "./config.ts";
+import { isEmptySefariaPassage, emptyPassageStatus, getSefariaUrl } from "./config.ts";
 
 // The sefaria-fetch logic lives inside a Deno.serve() handler in index.ts, so
 // the testable seam is the pure helper it calls before caching/returning. These
@@ -46,6 +46,48 @@ describe("sefaria-fetch config", () => {
 
     it("still treats an { error } body as empty even if `he` has text", () => {
       expect(isEmptySefariaPassage({ error: "boom", he: ["בְּרֵאשִׁית"] })).toBe(true);
+    });
+  });
+
+  describe("emptyPassageStatus", () => {
+    it("returns 404 with Sefaria's message for an explicit { error } (ref doesn't exist)", () => {
+      expect(emptyPassageStatus({ error: "Genesis ends at Chapter 50." })).toEqual({
+        status: 404,
+        detail: "Genesis ends at Chapter 50.",
+      });
+    });
+
+    it("returns 502 for a 200 with no error but empty `he` (anomalous upstream)", () => {
+      expect(emptyPassageStatus({ he: [] })).toEqual({
+        status: 502,
+        detail: "no Hebrew text returned",
+      });
+    });
+
+    it("returns 502 when `he` is missing entirely and there is no error", () => {
+      expect(emptyPassageStatus({ text: ["In the beginning"] })).toEqual({
+        status: 502,
+        detail: "no Hebrew text returned",
+      });
+    });
+
+    it("returns 502 for null / non-object input (no error field to read)", () => {
+      expect(emptyPassageStatus(null)).toEqual({ status: 502, detail: "no Hebrew text returned" });
+      expect(emptyPassageStatus("nope")).toEqual({ status: 502, detail: "no Hebrew text returned" });
+    });
+
+    it("prefers 404 when an { error } is present even if `he` also has text", () => {
+      expect(emptyPassageStatus({ error: "boom", he: ["בְּרֵאשִׁית"] })).toEqual({
+        status: 404,
+        detail: "boom",
+      });
+    });
+
+    it("treats a non-string error as the 502 (empty) case — no usable message", () => {
+      expect(emptyPassageStatus({ error: true })).toEqual({
+        status: 502,
+        detail: "no Hebrew text returned",
+      });
     });
   });
 

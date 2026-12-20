@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, CACHE_CONFIG, getSefariaUrl, isEmptySefariaPassage } from "./config.ts";
+import { corsHeaders, CACHE_CONFIG, getSefariaUrl, isEmptySefariaPassage, emptyPassageStatus } from "./config.ts";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -138,38 +138,17 @@ Deno.serve(async (req: Request) => {
     //    gateway to Sefaria, so that's a 502 Bad Gateway (not 500 — our
     //    function worked; it caught the bad body).
     if (isEmptySefariaPassage(data)) {
-      const sefariaError =
-        typeof (data as { error?: unknown })?.error === "string"
-          ? (data as { error: string }).error
-          : null;
+      const { status, detail } = emptyPassageStatus(data);
+      const error =
+        status === 404
+          ? `No passage found for ${normalizedRef}`
+          : `Sefaria returned no usable passage for ${normalizedRef}`;
+      console.error(`${error} (${status}): ${detail}`);
 
-      if (sefariaError) {
-        console.error(`Sefaria has no such passage ${normalizedRef}: ${sefariaError}`);
-        return new Response(
-          JSON.stringify({
-            error: `No passage found for ${normalizedRef}`,
-            reference: normalizedRef,
-            details: sefariaError,
-          }),
-          {
-            status: 404,
-            headers: {
-              ...corsHeaders,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-      }
-
-      console.error(`Sefaria returned an empty passage for ${normalizedRef} (200, no Hebrew text)`);
       return new Response(
-        JSON.stringify({
-          error: `Sefaria returned no usable passage for ${normalizedRef}`,
-          reference: normalizedRef,
-          details: "no Hebrew text returned",
-        }),
+        JSON.stringify({ error, reference: normalizedRef, details: detail }),
         {
-          status: 502,
+          status,
           headers: {
             ...corsHeaders,
             "Content-Type": "application/json",
