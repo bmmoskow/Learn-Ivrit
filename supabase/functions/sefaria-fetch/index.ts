@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, CACHE_CONFIG, getSefariaUrl } from "./config.ts";
+import { corsHeaders, CACHE_CONFIG, getSefariaUrl, isEmptySefariaPassage, emptyPassageStatus } from "./config.ts";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -123,6 +123,40 @@ Deno.serve(async (req: Request) => {
     }
 
     const data = await sefariaResponse.json();
+
+    // Sefaria answers some bad refs with HTTP 200 and no verses instead of a
+    // non-2xx status. Treat that as a failure so the client surfaces it, and
+    // DON'T cache it — caching an empty/error body would poison the shared
+    // sefaria_cache for every later reader. Two distinct cases, two statuses:
+    //
+    //  - Sefaria returns an explicit { error } (e.g. "Genesis ends at Chapter
+    //    50.") → the reference genuinely doesn't exist → 404 Not Found. The
+    //    comboboxes keep the UI from ever producing this; it only arises from a
+    //    malformed or non-UI request.
+    //  - 200 with no error but empty/missing `he` → an anomalous or transient
+    //    upstream response for an otherwise valid ref. This function is a
+    //    gateway to Sefaria, so that's a 502 Bad Gateway (not 500 — our
+    //    function worked; it caught the bad body).
+    if (isEmptySefariaPassage(data)) {
+      const { status, detail } = emptyPassageStatus(data);
+      const error =
+        status === 404
+          ? `No passage found for ${normalizedRef}`
+          : `Sefaria returned no usable passage for ${normalizedRef}`;
+      console.error(`${error} (${status}): ${detail}`);
+
+      return new Response(
+        JSON.stringify({ error, reference: normalizedRef, details: detail }),
+        {
+          status,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+    }
+
     console.log(`Successfully fetched ${normalizedRef}`);
 
     const { error: insertError } = await supabase
