@@ -128,20 +128,26 @@ Deno.serve(async (req: Request) => {
     // HTTP 200 and an { error } body and no verses. Treat that as a failure so
     // the client surfaces it, and DON'T cache it — caching an error body would
     // poison the shared sefaria_cache for every later reader.
+    //
+    // Status 502 Bad Gateway: this function is a gateway to Sefaria, and a 200
+    // carrying an error/empty body is a malformed upstream response, not a fault
+    // of our caller. 502 (not 500 — our function worked) signals "upstream gave
+    // us something unusable," which is accurate whether the ref is out of range
+    // or Sefaria flaked on a valid one.
     if (isEmptySefariaPassage(data)) {
       const detail = typeof (data as { error?: unknown })?.error === "string"
         ? (data as { error: string }).error
         : "no Hebrew text returned";
-      console.error(`Sefaria returned no passage for ${normalizedRef}: ${detail}`);
+      console.error(`Sefaria returned no usable passage for ${normalizedRef}: ${detail}`);
 
       return new Response(
         JSON.stringify({
-          error: `No passage found for ${normalizedRef}`,
+          error: `Sefaria returned no usable passage for ${normalizedRef}`,
           reference: normalizedRef,
           details: detail,
         }),
         {
-          status: 404,
+          status: 502,
           headers: {
             ...corsHeaders,
             "Content-Type": "application/json",
