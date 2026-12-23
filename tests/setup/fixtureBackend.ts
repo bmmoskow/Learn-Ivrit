@@ -74,8 +74,14 @@ function localEnv(): Record<string, string> {
  */
 export function resolveBackend(): { url: string; anon: string } {
   const fromFile = localEnv();
-  const url = fromFile.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  const anon = fromFile.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
+  // .trim() is load-bearing, not cosmetic: a secret pasted into GitHub (e.g. the
+  // repo-level TEST_SUPABASE_ANON_KEY the heartbeat uses) often carries a trailing
+  // newline. The supabase-js client trims internally, so client-authenticated
+  // specs never noticed — but a spec that puts the key into a RAW HTTP header
+  // (`Authorization: Bearer <key>`) throws "Invalid character in header content"
+  // on that newline. Trimming here fixes it centrally for every caller.
+  const url = (fromFile.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const anon = (fromFile.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
   if (!url || !anon || anon === 'local-anon-key') {
     throw new Error(
       'e2e auth fixture needs a real backend: set VITE_SUPABASE_URL + ' +
@@ -95,7 +101,9 @@ export function resolveBackend(): { url: string; anon: string } {
  */
 export function resolveServiceRoleKey(): string {
   const fromFile = localEnv();
-  const key = fromFile.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  // Trimmed for the same reason as resolveBackend's keys: a pasted secret may
+  // carry trailing whitespace that breaks raw-header use.
+  const key = (fromFile.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!key) {
     throw new Error(
       'e2e auth fixture needs SUPABASE_SERVICE_ROLE_KEY so the fixture user can be ' +
