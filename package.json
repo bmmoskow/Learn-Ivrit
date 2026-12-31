@@ -81,7 +81,7 @@
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.67.0",
     "react-markdown": "^10.1.0",
-    "react-resizable-panels": "^3.0.6",
+    "react-resizable-panels": "^4.28.1",
     "react-router": "^8.5.1",
     "react-window": "^2.5.6",
     "recharts": "^3.11.0",
